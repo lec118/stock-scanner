@@ -1,0 +1,24 @@
+# Daily #4 EMA50 re-ignition watch
+
+The recommendation-only scanner runs once after 09:05 KST. It evaluates only
+the previous completed daily candle. #2 remains the JUSTEM-style pullback;
+#4 separately looks for an elevated trend, a real EMA50-area reset, 4–15
+quiet trading sessions holding support, then a strong bullish daily reclaim
+with renewed turnover near its recent high. This reflects the live bot's
+ZETA/RENDER-style #4 structure, but uses daily-specific thresholds. The two
+strategies use one alert per symbol/day: #4 wins
+only when it is S-grade and #2 is not; otherwise #2 wins.
+
+The #4 invalidation reference is below the confirmed re-ignition candle's low
+with an ATR buffer, matching the live bot's structural stop concept. This is
+an informational level, not a stop order.
+Candidate alerts show a chase ceiling, not an executable order. If the current
+day's open appears in the daily feed, the alert labels a gap above the ceiling
+or below invalidation. When it is absent, the gap is explicitly unverified.
+The current price must always be checked independently; the daily feed is not
+a live quote and the scanner never places orders.
+
+The values in `config/settings.toml` are configurable starting hypotheses, not
+the futures strategy's hourly thresholds and not a profitability claim.
+Unit tests use synthetic bars and make no network calls. Historical returns,
+next-day execution, fees and slippage have not been validated for #4.

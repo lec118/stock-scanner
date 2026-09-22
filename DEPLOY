@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+cd "$project_root"
+
+if [[ "$(uname -s)" != "Linux" ]]; then
+  echo "ERROR: DEPLOY is for a Linux VPS." >&2
+  exit 2
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "ERROR: python3 is required." >&2
+  exit 2
+fi
+if ! command -v systemctl >/dev/null 2>&1; then
+  echo "ERROR: systemd is required." >&2
+  exit 2
+fi
+if [[ "$EUID" -ne 0 ]] && ! command -v sudo >/dev/null 2>&1; then
+  echo "ERROR: sudo is required for a non-root deployment." >&2
+  exit 2
+fi
+if [[ ! -f .env ]]; then
+  echo "ERROR: $project_root/.env is missing." >&2
+  exit 2
+fi
+chmod 600 .env
+
+if [[ ! -x .venv/bin/python ]]; then
+  python3 -m venv .venv
+fi
+
+export PYTHONPATH="$project_root/src"
+python_bin="$project_root/.venv/bin/python"
+
+# Reuse the service already running on the VPS. The first manual installation
+# used stock-scanner.service; creating krx-stock-scanner beside it would run
+# two scanners and duplicate alerts.
+if systemctl list-unit-files stock-scanner.service --no-legend 2>/dev/null | grep -q '^stock-scanner.service'; then
+  scanner_service="stock-scanner"
+else
+  scanner_service="krx-stock-scanner"
+fi
+
+"$python_bin" - <<'PY'
+from pathlib import Path
+from stock_scanner.config import env, load_env_file, load_settings
+
+root = Path.cwd()
+load_env_file(root / ".env")
+missing = [name for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID") if not env(name)]
+if missing:
+    raise SystemExit("ERROR: missing .env values: " + ", ".join(missing))
+settings = load_settings(root / "config/settings.toml")
+if not settings.get("telegram", {}).get("enabled", False):
+    raise SystemExit("ERROR: config/settings.toml telegram.enabled must be true")
+print("TELEGRAM_CONFIG_OK")
+PY
+
+"$python_bin" -m unittest discover -s tests -v
+"$python_bin" -m compileall -q src tests
+"$python_bin" -m stock_scanner.cli refresh-universe
+STOCK_SCANNER_SERVICE="$scanner_service" bash scripts/install_systemd.sh
+
+echo
+echo "DEPLOY_OK"
+echo "Scanner: $scanner_service / $(systemctl is-active "$scanner_service") / $(systemctl is-enabled "$scanner_service")"
+systemctl list-timers krx-stock-universe.timer --no-pager

@@ -1,0 +1,118 @@
+[scanner]
+timezone = "Asia/Seoul"
+symbols_file = "data/reference/symbols.csv"
+database = "state/scanner.sqlite"
+poll_seconds = 60
+daily_only = true
+daily_scan_hour = 9
+daily_scan_minute = 5
+minimum_daily_value_krw = 5000000000
+allow_estimated_intraday_value = true
+
+[naver]
+request_timeout_seconds = 15
+minimum_request_interval_seconds = 0.20
+user_agent = "Mozilla/5.0 KRXStockScanner/0.1"
+
+[universe]
+minimum_market_cap_krw = 30000000000
+minimum_trading_value_krw = 5000000000
+limit_per_market = 120
+maximum_debt_ratio = 300
+
+[daily_watch]
+enabled = true
+trend_slope_bars = 5
+minimum_pullback_bars = 2
+maximum_pullback_bars = 6
+breakout_lookback_bars = 10
+volume_lookback_bars = 20
+minimum_impulse_pct = 0.05
+maximum_impulse_pct = 0.35
+minimum_impulse_value_ratio = 1.50
+minimum_impulse_body_share = 0.45
+maximum_pullback_pct = 0.12
+maximum_pullback_value_ratio = 0.65
+maximum_pullback_range_ratio = 0.75
+sma20_support_buffer_atr = 0.25
+minimum_signal_close_location = 0.35
+minimum_signal_value_ratio = 1.00
+maximum_ema9_extension_atr = 0.75
+minimum_rr = 1.50
+stop_atr_buffer = 0.15
+maximum_stop_distance_pct = 0.08
+maximum_chase_atr = 0.50
+s_grade_impulse_value_ratio = 2.00
+s_grade_contraction_ratio = 0.40
+s_grade_minimum_rr = 2.00
+
+[daily_compression]
+enabled = true
+minimum_compression_bars = 4
+maximum_compression_bars = 15
+minimum_reset_ema50_gap = -0.025
+maximum_reset_ema50_gap = 0.0075
+minimum_prior_elevation_atr = 0.75
+minimum_ema50_slope_ratio = 0.995
+maximum_high_gap_atr = 3.00
+support_buffer_atr = 1.00
+maximum_contraction_ratio = 0.70
+maximum_compression_range_atr = 3.50
+minimum_signal_value_ratio = 1.80
+minimum_signal_body_share = 0.55
+minimum_signal_close_location = 0.80
+maximum_signal_range_atr = 1.90
+maximum_ema9_extension_atr = 1.50
+stop_buffer_atr = 0.10
+maximum_stop_distance_pct = 0.08
+minimum_visible_rr = 1.20
+maximum_chase_atr = 0.50
+maximum_chase_pct = 0.03
+s_grade_signal_value_ratio = 2.00
+s_grade_contraction_ratio = 0.45
+s_grade_maximum_stop_distance_pct = 0.05
+
+[strategy2]
+enabled = false
+trend_slope_bars = 3
+minimum_impulse_pct = 0.04
+maximum_impulse_pct = 0.12
+impulse_lookback_bars = 12
+minimum_pullback_bars = 1
+maximum_pullback_bars = 6
+minimum_pullback_atr = 0.50
+minimum_retrace_fraction = 0.10
+maximum_retrace_fraction = 0.80
+sideways_minimum_bars = 3
+sideways_maximum_range_atr = 1.75
+support_break_buffer_atr = 0.10
+contraction_max_ratio = 0.85
+bounce_min_value_ratio = 1.30
+max_recovery_fraction = 0.67
+minimum_rr = 1.50
+stop_atr_buffer = 0.15
+maximum_confirmation_bars = 8
+maximum_ema9_extension_atr = 0.75
+strong_attack_min_value_ratio = 1.80
+strong_attack_min_body_share = 0.85
+strong_attack_minimum_rr = 1.00
+
+[strategy3]
+enabled = false
+minimum_l1_l2_bars = 6
+maximum_l1_l2_bars = 36
+prior_decline_min_bars = 72
+prior_decline_max_bars = 168
+minimum_neckline_atr = 1.0
+maximum_l2_distance_atr = 1.25
+minimum_rr = 1.50
+stop_atr_buffer = 0.15
+s_volume_ratio = 1.20
+a_volume_ratio = 1.00
+maximum_chase_pct = 0.01
+
+[telegram]
+enabled = true
+candidate_alerts = true
+entry_alerts = true
+parse_mode = "HTML"

@@ -1,0 +1,46 @@
+# Python Virtual Environment
+.venv/
+env/
+venv/
+
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment Variables & Secrets
+.env
+.env.*
+!.env.example
+
+# Runtime databases & state
+state/*
+!state/.gitkeep
+
+# Logs
+logs/*
+!logs/.gitkeep
+
+# Data directories
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Reports & Archives
+reports/*
+!reports/.gitkeep
+*.tar.gz
+*.zip
+*.7z
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
