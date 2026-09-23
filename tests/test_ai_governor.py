@@ -150,7 +150,8 @@ class AIGovernorTests(unittest.TestCase):
         self.assertEqual(100.0, metrics["kospi"]["price"])
 
     def test_api_key_alone_never_starts_paid_request(self):
-        with patch.dict("os.environ", {"OPENAI_API_KEY": "test-key"}), \
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test-key",
+                                    "STOCK_SCANNER_PAID_API": "0"}), \
              patch("stock_scanner.ai_governor.urllib.request.urlopen") as request:
             self.assertIsNone(evaluate_with_openai({}))
             request.assert_not_called()

@@ -1,7 +1,7 @@
 """Paper Trading Performance Tracker for Stock Scanner recommendations.
 
 Automatically logs recommended signals, simulates entries at next-day open,
-monitors daily high/low/close for Stop-Loss (invalidation) and Take-Profit (target),
+monitors 120m shooting stars (피뢰침) and daily EMA9 breakdowns for exit,
 tracks unrealized & realized PnL, MFE (Maximum Favorable Excursion), and generates
 transparent performance briefings.
 """
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS paper_trades (
     lowest_price REAL NOT NULL,
     pnl_pct REAL NOT NULL,
     max_pnl_pct REAL NOT NULL,
-    status TEXT NOT NULL, -- 'OPEN', 'TP_HIT', 'SL_HIT', 'EXPIRED'
+    status TEXT NOT NULL, -- 'OPEN', 'SHOOTING_STAR_EXIT', 'EMA9_EXIT', 'SL_HIT', 'TP_HIT', 'EXPIRED'
     exit_price REAL,
     exit_date TEXT,
     holding_days INTEGER NOT NULL DEFAULT 0,
@@ -47,6 +47,57 @@ CREATE TABLE IF NOT EXISTS paper_trades (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 """
+
+
+def calculate_ema(values: list[float], period: int = 9) -> list[float]:
+    """Calculate Exponential Moving Average (EMA) for given series using standard multiplier."""
+    if not values:
+        return []
+    if len(values) < period:
+        out = []
+        running_sum = 0.0
+        for i, val in enumerate(values, 1):
+            running_sum += val
+            out.append(running_sum / i)
+        return out
+
+    multiplier = 2.0 / (period + 1.0)
+    sma_first = sum(values[:period]) / period
+    out = [sma_first] * period
+    curr_ema = sma_first
+    for val in values[period:]:
+        curr_ema = (val * multiplier) + (curr_ema * (1.0 - multiplier))
+        out.append(curr_ema)
+    return out
+
+
+def is_shooting_star(bar: Bar, min_wick_ratio: float = 0.50) -> bool:
+    """Detect if a 120m bar is a Shooting Star (피뢰침: 윗꼬리가 전체의 50% 이상인 저항 캔들).
+
+    Characteristics:
+    1. Upper wick >= 50% of the entire candle range (high - low).
+    2. Lower wick <= 30% of range.
+    3. Noticeable candle volatility (range / low >= 1.5%).
+    """
+    total_range = bar.high - bar.low
+    if total_range <= 0:
+        return False
+
+    if bar.low > 0 and (total_range / bar.low) < 0.015:
+        return False
+
+    body_top = max(bar.open, bar.close)
+    body_bottom = min(bar.open, bar.close)
+    upper_wick = bar.high - body_top
+    lower_wick = body_bottom - bar.low
+
+    if (upper_wick / total_range) < min_wick_ratio:
+        return False
+
+    if (lower_wick / total_range) > 0.30:
+        return False
+
+    return True
 
 
 @dataclass
@@ -90,16 +141,32 @@ class PerformanceTracker:
         self.conn.close()
 
     def _ensure_seed_data(self) -> None:
-        """Seed initial benchmark: 저스템 (417840) signal on 2026-09-18."""
+        """Seed initial benchmark: 저스템 (417840) signal on 2026-09-18.
+
+        Under trend-following rules:
+        - Entry on 2026-09-21 open: 14,770 KRW
+        - 2026-09-23 close: 17,100 KRW (+15.77%), high: 17,310 KRW (+17.20%)
+        - 120m shooting star NOT triggered, daily EMA9 NOT broken.
+        - Therefore status remains 'OPEN' (holding and maximizing trend profit)!
+        """
         cur = self.conn.cursor()
-        cur.execute("SELECT id FROM paper_trades WHERE symbol = '417840'")
-        if cur.fetchone():
+        cur.execute("SELECT id, status FROM paper_trades WHERE symbol = '417840'")
+        row = cur.fetchone()
+        if row:
+            if row["status"] != "OPEN":
+                cur.execute(
+                    """
+                    UPDATE paper_trades
+                    SET status = 'OPEN', exit_price = NULL, exit_date = NULL,
+                        current_price = 17100.0, highest_price = 17310.0, lowest_price = 14330.0,
+                        pnl_pct = 15.77, max_pnl_pct = 17.20, holding_days = 3,
+                        updated_at = datetime('now')
+                    WHERE symbol = '417840'
+                    """
+                )
+                self.conn.commit()
             return
 
-        # 저스템 (417840) 2026-09-18 #2 signal
-        # 9/21: Open 14770, High 15300, Low 14330, Close 15140
-        # 9/22: Open 15450, High 16290, Low 15220, Close 16040
-        # 9/23: Open 16140, High 17310, Low 15930, Close 17100
         cur.execute(
             """
             INSERT INTO paper_trades (
@@ -119,7 +186,7 @@ class PerformanceTracker:
                 "417840", "저스템", "KOSDAQ", "#2 일봉 주도봉 눌림목", "S",
                 "2026-09-18", "2026-09-21", 14770.0, 14010.0, 16500.0, 15006.0,
                 17100.0, 17310.0, 14330.0, 15.77, 17.20,
-                "TP_HIT", 16500.0, "2026-09-23", 3,
+                "OPEN", None, None, 3,
             ),
         )
         self.conn.commit()
@@ -173,8 +240,20 @@ class PerformanceTracker:
         self.conn.commit()
         return True
 
-    def update_with_bars(self, symbol_code: str, bars: list[Bar]) -> None:
-        """Update open positions for a symbol using recent daily bars."""
+    def update_with_bars(
+        self,
+        symbol_code: str,
+        daily_bars: list[Bar],
+        intraday_120m_bars: list[Bar] | None = None,
+    ) -> None:
+        """Update open positions for a symbol using daily bars and 120m bars.
+
+        Exit Criteria:
+        1. Stop Loss Hit (`SL_HIT`): bar.low <= stop_loss
+        2. 120m Shooting Star (`SHOOTING_STAR_EXIT`): upper wick >= 50% needle candle
+        3. Daily EMA9 Breakdown (`EMA9_EXIT`): daily complete bar close < EMA9
+        Otherwise: Position remains 'OPEN' to maximize trend profit!
+        """
         cur = self.conn.cursor()
         cur.execute(
             "SELECT * FROM paper_trades WHERE symbol = ? AND status = 'OPEN'",
@@ -184,46 +263,78 @@ class PerformanceTracker:
         if not rows:
             return
 
+        sorted_daily = sorted(daily_bars, key=lambda b: b.timestamp)
+        ema9_values = calculate_ema([b.close for b in sorted_daily], 9)
+        daily_ema_map = {
+            b.timestamp.date(): ema for b, ema in zip(sorted_daily, ema9_values)
+        }
+
+        bars_120m = sorted(intraday_120m_bars or [], key=lambda b: b.timestamp)
+
         for r in rows:
             trade_id = r["id"]
             entry_dt = datetime.fromisoformat(r["entry_date"]).date()
-            relevant_bars = [b for b in bars if b.timestamp.date() >= entry_dt and b.is_complete]
-            if not relevant_bars:
-                continue
-
             entry_p = float(r["entry_price"])
             stop_p = float(r["stop_loss"])
-            target_p = float(r["target_price"]) if r["target_price"] else None
             highest = float(r["highest_price"])
             lowest = float(r["lowest_price"])
+
+            relevant_daily = [b for b in sorted_daily if b.timestamp.date() >= entry_dt and b.is_complete]
+            if not relevant_daily:
+                continue
 
             status = "OPEN"
             exit_p = None
             exit_d = None
-            holding = len(relevant_bars)
+            holding = len(relevant_daily)
 
-            for b in relevant_bars:
+            for b in relevant_daily:
+                b_date = b.timestamp.date()
                 if b.high > highest:
                     highest = b.high
                 if b.low < lowest:
                     lowest = b.low
 
-                # Check Stop Loss first
+                # 1. Stop loss check
                 if b.low <= stop_p:
                     status = "SL_HIT"
                     exit_p = stop_p
-                    exit_d = b.timestamp.date().isoformat()
+                    exit_d = b_date.isoformat()
                     break
 
-                # Check Take Profit
-                if target_p and b.high >= target_p:
-                    status = "TP_HIT"
-                    exit_p = target_p
-                    exit_d = b.timestamp.date().isoformat()
+                # 2. Check 120m Shooting Star on this trading day
+                day_120m = [
+                    mb for mb in bars_120m
+                    if mb.timestamp.date() == b_date and mb.is_complete
+                ]
+                shooting_star_found = False
+                for mb in day_120m:
+                    if mb.high > highest:
+                        highest = mb.high
+                    if mb.low < lowest:
+                        lowest = mb.low
+                    # Shooting star trigger when upper wick needle appears at or above entry price
+                    if mb.high >= entry_p and is_shooting_star(mb):
+                        status = "SHOOTING_STAR_EXIT"
+                        exit_p = mb.close
+                        exit_d = mb.timestamp.strftime("%Y-%m-%d %H:%M")
+                        shooting_star_found = True
+                        break
+
+                if shooting_star_found:
                     break
 
-            last_close = relevant_bars[-1].close
-            curr_pnl = ((exit_p or last_close) - entry_p) / entry_p * 100.0
+                # 3. Daily EMA9 Breakdown check (일봉 EMA9 하향 이탈)
+                day_ema9 = daily_ema_map.get(b_date)
+                if day_ema9 is not None and b.close < day_ema9:
+                    status = "EMA9_EXIT"
+                    exit_p = b.close
+                    exit_d = b_date.isoformat()
+                    break
+
+            last_close = relevant_daily[-1].close
+            final_price = exit_p if exit_p is not None else last_close
+            curr_pnl = (final_price - entry_p) / entry_p * 100.0
             max_pnl = (highest - entry_p) / entry_p * 100.0
 
             cur.execute(
@@ -236,7 +347,8 @@ class PerformanceTracker:
                 WHERE id = ?
                 """,
                 (
-                    last_close, highest, lowest, round(curr_pnl, 2), round(max_pnl, 2),
+                    last_close if status == "OPEN" else final_price,
+                    highest, lowest, round(curr_pnl, 2), round(max_pnl, 2),
                     status, exit_p, exit_d, holding, trade_id,
                 ),
             )
@@ -253,7 +365,7 @@ class PerformanceTracker:
         if not positions:
             return "<b>[📈 실전 추천 성과 트래커]</b>\n현재 추적 중인 추천 종목이 없습니다."
 
-        closed = [p for p in positions if p.status in ("TP_HIT", "SL_HIT", "EXPIRED")]
+        closed = [p for p in positions if p.status in ("TP_HIT", "SL_HIT", "EMA9_EXIT", "SHOOTING_STAR_EXIT", "EXPIRED")]
         open_pos = [p for p in positions if p.status == "OPEN"]
 
         wins = [p for p in closed if p.pnl_pct > 0]
@@ -262,22 +374,32 @@ class PerformanceTracker:
         tot_closed_pnl = sum(p.pnl_pct for p in closed)
 
         lines = [
-            "<b>[🏆 실전 추천 종목 수익률 트래커 리포트]</b>\n",
+            "<b>[🏆 실전 추천 종목 수익률 트래커 리포트]</b>",
+            "<i>청산 원칙: 120분봉 피뢰침 출현 or 일봉 EMA9 이탈 시 청산 (미발생 시 무제한 추세 홀딩)</i>\n",
+            f"• 현재 보유: <code>{len(open_pos)}개 종목 추세 추종 중</code>",
             f"• 누적 청산: <code>{len(closed)}전 {len(wins)}승 {len(losses)}패 (승률 {win_rate:.1f}%)</code>",
-            f"• 청산 손익합계: <code>{tot_closed_pnl:+.2f}%</code>",
-            f"• 현재 보유 중: <code>{len(open_pos)}개 종목</code>\n",
+            f"• 청산 손익합계: <code>{tot_closed_pnl:+.2f}%</code>\n",
             "<b>[📋 종목별 상세 현황]</b>",
         ]
 
-        for p in positions[:8]:
-            status_icon = (
-                "🎯 [익절 완료]" if p.status == "TP_HIT"
-                else "🛑 [손절 청산]" if p.status == "SL_HIT"
-                else "⏳ [보유 중]"
-            )
+        display_list = open_pos + closed
+        for p in display_list[:10]:
+            if p.status == "OPEN":
+                status_icon = "⏳ [보유/추세 홀딩 중]"
+            elif p.status == "SHOOTING_STAR_EXIT":
+                status_icon = "⚡ [120분봉 피뢰침 청산]"
+            elif p.status == "EMA9_EXIT":
+                status_icon = "📉 [일봉 EMA9 이탈 청산]"
+            elif p.status == "TP_HIT":
+                status_icon = "🎯 [목표가 달성 청산]"
+            elif p.status == "SL_HIT":
+                status_icon = "🛑 [손절 청산]"
+            else:
+                status_icon = f"[{p.status}]"
+
             is_us = p.market.upper() in ("NASDAQ", "NYSE", "AMEX")
             curr = "$" if is_us else ""
-            p_format = ".2f" if is_us else ".0f"
+            p_format = ".2f" if is_us else ",.0f"
 
             lines.extend([
                 f"• <b>{html.escape(p.name)} ({p.symbol})</b> {status_icon}",
@@ -285,5 +407,5 @@ class PerformanceTracker:
                 f"  손익률: <b>{p.pnl_pct:+.2f}%</b> (최고점 도달: <code>{p.max_pnl_pct:+.2f}%</code>) · {p.holding_days}일 보유",
             ])
 
-        lines.append("\n※ 추천 당일 다음 날 시가 진입 및 손절/익절 도달 기준 자동 추적 로그입니다.")
+        lines.append("\n※ 추천 당일 다음 날 시가 진입 및 120분봉 피뢰침/EMA9 이탈 기준 자동 추적 로그입니다.")
         return "\n".join(lines)

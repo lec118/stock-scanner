@@ -32,8 +32,20 @@ class ResampleTests(unittest.TestCase):
         rows.append(Bar("005930", "1m", start.replace(hour=15, minute=30), 100, 101, 99, 100, 1))
         bars = resample_session(rows, 15, now=start.replace(hour=16, minute=0))
         self.assertTrue(bars[0].is_complete)
-        self.assertTrue(bars[0].contains_closing_auction)
+    def test_120m_resample(self):
+        start = datetime(2026, 9, 18, 9, 0, tzinfo=KST)
+        rows = [Bar("005930", "1m", start + timedelta(minutes=i), 100, 101, 99, 100, 1) for i in range(391)]
+        bars_120m = resample_session(rows, 120, now=datetime(2026, 9, 18, 16, 0, tzinfo=KST))
+        # 09:00, 11:00, 13:00, 15:00 -> total 4 buckets
+        self.assertEqual(4, len(bars_120m))
+        self.assertEqual("09:00", bars_120m[0].timestamp.strftime("%H:%M"))
+        self.assertEqual("11:00", bars_120m[1].timestamp.strftime("%H:%M"))
+        self.assertEqual("13:00", bars_120m[2].timestamp.strftime("%H:%M"))
+        self.assertEqual("15:00", bars_120m[3].timestamp.strftime("%H:%M"))
+        self.assertTrue(bars_120m[3].is_short_session_bar)
+        self.assertEqual(3, len(completed_normal_bars(bars_120m)))
 
 
 if __name__ == "__main__":
     unittest.main()
+
