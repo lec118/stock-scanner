@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import json
+import time
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from typing import Sequence
+
+try:
+    import zoneinfo
+    ET_ZONE = zoneinfo.ZoneInfo("America/New_York")
+except Exception:
+    # Fallback to fixed offset UTC-4 (EDT) or UTC-5 (EST)
+    ET_ZONE = timezone(timedelta(hours=-4), name="EDT")
+
+from stock_scanner.data.provider import DataCoverage, DataUnavailable
+from stock_scanner.data.validation import validate_bars
+from stock_scanner.models import Bar, Symbol
+
+
+class YahooProvider:
+    """Yahoo Finance v8 public chart reader without third-party dependencies."""
+
+    CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+
+    def __init__(
+        self,
+        timeout: float = 12.0,
+        min_interval: float = 0.1,
+        user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    ):
+        self.timeout = timeout
+        self.min_interval = min_interval
+        self.user_agent = user_agent
+        self._last_request = 0.0
+
+    def _get(self, url: str, params: dict[str, object] | None = None) -> bytes:
+        wait = self.min_interval - (time.monotonic() - self._last_request)
+        if wait > 0:
+            time.sleep(wait)
+        if params:
+            url = f"{url}?{urllib.parse.urlencode(params)}"
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": self.user_agent,
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                payload = response.read()
+        except Exception as exc:
+            raise DataUnavailable(f"Yahoo request failed for {url}: {type(exc).__name__}: {exc}") from exc
+        finally:
+            self._last_request = time.monotonic()
+        return payload
+
+    def daily_bars(self, symbol: Symbol, count: int = 250) -> list[Bar]:
+        url = self.CHART_URL.format(ticker=symbol.code)
+        # Determine range parameter based on requested count (approx 250 trading days per year)
+        query_range = "2y" if count > 200 else ("1y" if count > 80 else "6mo")
+        payload = self._get(url, {"range": query_range, "interval": "1d"})
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise DataUnavailable(f"Yahoo response not valid JSON for {symbol.code}: {exc}") from exc
+
+        chart_result = data.get("chart", {}).get("result")
+        if not chart_result:
+            error = data.get("chart", {}).get("error")
+            raise DataUnavailable(f"Yahoo chart error for {symbol.code}: {error}")
+
+        result_item = chart_result[0]
+        timestamps = result_item.get("timestamp", [])
+        quote = result_item.get("indicators", {}).get("quote", [{}])[0]
+        opens = quote.get("open", [])
+        highs = quote.get("high", [])
+        lows = quote.get("low", [])
+        closes = quote.get("close", [])
+        volumes = quote.get("volume", [])
+
+        rows: list[Bar] = []
+        for i, ts in enumerate(timestamps):
+            o = opens[i] if i < len(opens) else None
+            h = highs[i] if i < len(highs) else None
+            l = lows[i] if i < len(lows) else None
+            c = closes[i] if i < len(closes) else None
+            v = volumes[i] if i < len(volumes) else None
+
+            # Skip rows with missing or zero OHLC
+            if None in (o, h, l, c, v) or min(o, h, l, c) <= 0:
+                continue
+
+            dt = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(ET_ZONE)
+            # Normalize to midnight ET for daily bars
+            bar_date = dt.date()
+            bar_timestamp = datetime(bar_date.year, bar_date.month, bar_date.day, tzinfo=ET_ZONE)
+
+            traded_val = float(c) * float(v)
+            rows.append(
+                Bar(
+                    symbol=symbol.code,
+                    timeframe="1d",
+                    timestamp=bar_timestamp,
+                    open=float(o),
+                    high=float(h),
+                    low=float(l),
+                    close=float(c),
+                    volume=float(v),
+                    traded_value=traded_val,
+                    estimated_traded_value=traded_val,
+                    value_quality="close_x_volume",
+                    is_complete=True,
+                    source="yahoo:v8-chart",
+                )
+            )
+
+        if not rows:
+            raise DataUnavailable(f"No valid daily bars parsed from Yahoo for {symbol.code}")
+
+        valid = validate_bars(rows)
+        return valid[-count:] if len(valid) > count else valid
+
+    def intraday_minutes(self, symbol: Symbol, session_date: date) -> list[Bar]:
+        # Not needed for daily-only US scanner profile
+        raise DataUnavailable("Intraday minutes not implemented for YahooProvider (daily-only profile)")
+
+    def probe(self, symbol: Symbol, session_date: date) -> list[DataCoverage]:
+        daily = self.daily_bars(symbol, 10)
+        return [
+            DataCoverage(
+                source="yahoo:v8-chart",
+                interval="1d",
+                start=daily[0].timestamp.isoformat() if daily else None,
+                end=daily[-1].timestamp.isoformat() if daily else None,
+                rows=len(daily),
+                historical=True,
+                notes=("volume available", "traded_value estimated close_x_volume"),
+            )
+        ]

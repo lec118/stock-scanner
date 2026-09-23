@@ -59,7 +59,7 @@ PY
 
 "$python_bin" -m unittest discover -s tests -v
 "$python_bin" -m compileall -q src tests
-"$python_bin" -m stock_scanner.cli refresh-universe
+"$python_bin" -m stock_scanner.cli refresh-universe --market=all
 STOCK_SCANNER_SERVICE="$scanner_service" bash scripts/install_systemd.sh
 
 echo

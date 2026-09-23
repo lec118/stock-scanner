@@ -24,12 +24,14 @@ def load_symbols(path: str | Path) -> list[Symbol]:
         for item in csv.DictReader(handle):
             if item.get("enabled", "1").strip() not in {"1", "true", "TRUE", "yes"}:
                 continue
-            if item.get("market") not in {"KOSPI", "KOSDAQ"}:
+            market = item.get("market", "").strip().upper()
+            if market not in {"KOSPI", "KOSDAQ", "NASDAQ", "NYSE", "AMEX"}:
                 continue
             if item.get("security_type", "COMMON") != "COMMON":
                 continue
-            code = item["code"].strip().zfill(6)
-            rows.append(Symbol(code, item["name"].strip(), item["market"], "COMMON"))
+            raw_code = item["code"].strip()
+            code = raw_code.zfill(6) if raw_code.isdigit() else raw_code.upper()
+            rows.append(Symbol(code, item["name"].strip(), market, "COMMON"))
     return rows
 
 

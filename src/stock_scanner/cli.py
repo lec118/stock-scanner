@@ -51,18 +51,48 @@ def command_probe(args: argparse.Namespace, root: Path, settings: dict) -> int:
     return 0
 
 
-def make_scan_once(root: Path, settings: dict):
-    symbols_path = resolve(root, settings["scanner"]["symbols_file"])
+from stock_scanner.data.naver_us import NaverUSProvider
+from stock_scanner.signals import render_summary, render_telegram
+from stock_scanner.universe_us import NaverUSUniverseProvider, refresh_us_symbols_file
+
+
+def us_provider_from(settings: dict) -> NaverUSProvider:
+    config = settings.get("naver", {})
+    return NaverUSProvider(
+        timeout=float(config.get("request_timeout_seconds", 15)),
+        min_interval=float(config.get("minimum_request_interval_seconds", 0.15)),
+        user_agent=str(config.get("user_agent", "Mozilla/5.0 KRXStockScanner/0.1")),
+    )
+
+
+def make_scan_once(root: Path, settings: dict, market: str = "krx"):
+    is_us = market.lower() in ("us", "nasdaq", "nyse")
+    market_tag = "US" if is_us else "KRX"
+
+    if is_us:
+        symbols_rel = settings.get("scanner_us", {}).get("symbols_file", "data/reference/symbols_us.csv")
+        provider = us_provider_from(settings)
+    else:
+        symbols_rel = settings["scanner"]["symbols_file"]
+        provider = provider_from(settings)
+
+    symbols_path = resolve(root, symbols_rel)
     store = Store(resolve(root, settings["scanner"]["database"]))
-    provider = provider_from(settings)
-    telegram_config = settings["telegram"]
+    telegram_config = settings.get("telegram", {})
     sender = None
     if telegram_config.get("enabled"):
         sender = TelegramSender(env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID"))
 
     def scan_once() -> bool:
-        symbols = load_symbols(symbols_path)
-        funnel = {"universe": len(symbols), "data_valid": 0, "evaluations": 0, "alerts": 0, "errors": []}
+        symbols = load_symbols(symbols_path) if symbols_path.exists() else []
+        funnel = {
+            "market": market_tag,
+            "universe": len(symbols),
+            "data_valid": 0,
+            "evaluations": 0,
+            "alerts": 0,
+            "errors": [],
+        }
         delivery_failed = False
         today = datetime.now(KST).date()
         for symbol in symbols:
@@ -93,6 +123,12 @@ def make_scan_once(root: Path, settings: dict):
                         funnel["alerts"] += 1
             except Exception as exc:
                 funnel["errors"].append(f"{symbol.code}:{type(exc).__name__}:{exc}")
+
+        # Optional Heartbeat summary when no alerts fired
+        if sender and telegram_config.get("heartbeat_enabled") and funnel["alerts"] == 0 and funnel["data_valid"] > 0:
+            summary_msg = render_summary(market_tag, funnel["universe"], funnel["data_valid"], funnel["evaluations"])
+            sender.send(summary_msg)
+
         print(json.dumps(funnel, ensure_ascii=False))
         return not delivery_failed
 
@@ -100,23 +136,31 @@ def make_scan_once(root: Path, settings: dict):
 
 
 def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
-    scan_once, store = make_scan_once(root, settings)
-    try:
-        if args.once:
-            if not scan_once():
-                return 1
-        else:
-            scanner_config = settings["scanner"]
-            run_loop(
-                scan_once,
-                int(scanner_config["poll_seconds"]),
-                daily_only=bool(scanner_config.get("daily_only", False)),
-                daily_scan_hour=int(scanner_config.get("daily_scan_hour", 9)),
-                daily_scan_minute=int(scanner_config.get("daily_scan_minute", 5)),
-            )
-    finally:
-        store.close()
-    return 0
+    target_market = getattr(args, "market", "krx").lower()
+    markets = ["krx", "us"] if target_market == "all" else [target_market]
+
+    all_success = True
+    for m in markets:
+        scan_once, store = make_scan_once(root, settings, market=m)
+        try:
+            if args.once:
+                if not scan_once():
+                    all_success = False
+            else:
+                scanner_config = settings.get("scanner_us" if m == "us" else "scanner", {})
+                poll_sec = int(settings.get("scanner", {}).get("poll_seconds", 60))
+                shour = int(scanner_config.get("daily_scan_hour_kst" if m == "us" else "daily_scan_hour", 6 if m == "us" else 9))
+                smin = int(scanner_config.get("daily_scan_minute_kst" if m == "us" else "daily_scan_minute", 30 if m == "us" else 5))
+                run_loop(
+                    scan_once,
+                    poll_sec,
+                    daily_only=True,
+                    daily_scan_hour=shour,
+                    daily_scan_minute=smin,
+                )
+        finally:
+            store.close()
+    return 0 if all_success else 1
 
 
 def command_import(args: argparse.Namespace, root: Path, settings: dict) -> int:
@@ -157,24 +201,43 @@ def command_sync_today(args: argparse.Namespace, root: Path, settings: dict) -> 
 
 
 def command_refresh_universe(args: argparse.Namespace, root: Path, settings: dict) -> int:
-    config = settings.get("universe", {})
-    provider = NaverUniverseProvider(
-        timeout=float(settings["naver"]["request_timeout_seconds"]),
-        min_interval=float(settings["naver"]["minimum_request_interval_seconds"]),
-        maximum_debt_ratio=float(config.get("maximum_debt_ratio", 300)),
-    )
-    counts = refresh_symbols_file(
-        resolve(root, settings["scanner"]["symbols_file"]), provider,
-        minimum_market_cap_krw=int(config.get("minimum_market_cap_krw", 30_000_000_000)),
-        minimum_trading_value_krw=int(config.get("minimum_trading_value_krw", 5_000_000_000)),
-        limit_per_market=int(args.limit_per_market or config.get("limit_per_market", 120)),
-    )
-    print(json.dumps(counts, ensure_ascii=False, indent=2))
+    market = getattr(args, "market", "krx").lower()
+    results = {}
+
+    if market in ("krx", "all"):
+        config = settings.get("universe", {})
+        provider = NaverUniverseProvider(
+            timeout=float(settings["naver"]["request_timeout_seconds"]),
+            min_interval=float(settings["naver"]["minimum_request_interval_seconds"]),
+            maximum_debt_ratio=float(config.get("maximum_debt_ratio", 300)),
+        )
+        counts_krx = refresh_symbols_file(
+            resolve(root, settings["scanner"]["symbols_file"]), provider,
+            minimum_market_cap_krw=int(config.get("minimum_market_cap_krw", 30_000_000_000)),
+            minimum_trading_value_krw=int(config.get("minimum_trading_value_krw", 5_000_000_000)),
+            limit_per_market=int(args.limit_per_market or config.get("limit_per_market", 120)),
+        )
+        results["krx"] = counts_krx
+
+    if market in ("us", "all"):
+        counts_us = refresh_us_symbols_file(
+            resolve(root, settings.get("scanner_us", {}).get("symbols_file", "data/reference/symbols_us.csv")),
+            minimum_market_cap_usd=float(settings.get("scanner_us", {}).get("minimum_market_cap_usd", 1_000_000_000)),
+            minimum_trading_value_usd=float(settings.get("scanner_us", {}).get("minimum_daily_value_usd", 10_000_000)),
+            limit_per_exchange=int(args.limit_per_market or 60),
+        )
+        results["us"] = counts_us
+
+    print(json.dumps(results if market == "all" else (results.get(market) or results), ensure_ascii=False, indent=2))
     return 0
 
 
 def command_status(root: Path, settings: dict) -> int:
-    symbols = load_symbols(resolve(root, settings["scanner"]["symbols_file"]))
+    krx_symbols_path = resolve(root, settings["scanner"]["symbols_file"])
+    us_symbols_path = resolve(root, settings.get("scanner_us", {}).get("symbols_file", "data/reference/symbols_us.csv"))
+    krx_symbols = load_symbols(krx_symbols_path) if krx_symbols_path.exists() else []
+    us_symbols = load_symbols(us_symbols_path) if us_symbols_path.exists() else []
+
     store = Store(resolve(root, settings["scanner"]["database"]))
     try:
         counts = dict(store.connection.execute("SELECT timeframe,COUNT(*) FROM bars GROUP BY timeframe").fetchall())
@@ -184,10 +247,15 @@ def command_status(root: Path, settings: dict) -> int:
         store.close()
     print(json.dumps({
         "mode": "recommendation-only", "orders": "not implemented",
-        "universe": {
-            "total": len(symbols),
-            "kospi": sum(row.market == "KOSPI" for row in symbols),
-            "kosdaq": sum(row.market == "KOSDAQ" for row in symbols),
+        "universe_krx": {
+            "total": len(krx_symbols),
+            "kospi": sum(row.market == "KOSPI" for row in krx_symbols),
+            "kosdaq": sum(row.market == "KOSDAQ" for row in krx_symbols),
+        },
+        "universe_us": {
+            "total": len(us_symbols),
+            "nasdaq": sum(row.market == "NASDAQ" for row in us_symbols),
+            "nyse": sum(row.market == "NYSE" for row in us_symbols),
         },
         "bars": counts, "evaluations": evaluations, "alerts": alerts,
         "telegram_enabled": bool(settings["telegram"].get("enabled")),
@@ -199,7 +267,7 @@ def command_status(root: Path, settings: dict) -> int:
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
-        description="KRX completed-daily #2/#4 recommender (no trading)"
+        description="KRX & US completed-daily #2/#4 recommender (no trading)"
     )
     result.add_argument("--config", default="config/settings.toml")
     commands = result.add_subparsers(dest="command", required=True)
@@ -208,12 +276,14 @@ def parser() -> argparse.ArgumentParser:
     sync = commands.add_parser("sync-today", help="save current regular-session bars")
     sync.add_argument("--code")
     run = commands.add_parser("run", help="scan and optionally send alerts")
+    run.add_argument("--market", choices=["krx", "us", "all"], default="krx", help="target market (krx, us, or all)")
     run.add_argument("--once", action="store_true")
     imported = commands.add_parser("import-csv", help="import verified historical bars")
     imported.add_argument("path")
     imported.add_argument("--code", required=True)
     imported.add_argument("--timeframe", choices=["1m", "5m", "15m", "60m", "1d"], required=True)
-    refresh = commands.add_parser("refresh-universe", help="refresh liquid KOSPI/KOSDAQ common stocks from Naver")
+    refresh = commands.add_parser("refresh-universe", help="refresh liquid common stocks with financial health checks")
+    refresh.add_argument("--market", choices=["krx", "us", "all"], default="krx", help="target market (krx, us, or all)")
     refresh.add_argument("--limit-per-market", type=int)
     commands.add_parser("status")
     return result

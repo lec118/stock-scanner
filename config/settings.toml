@@ -115,4 +115,19 @@ maximum_chase_pct = 0.01
 enabled = true
 candidate_alerts = true
 entry_alerts = true
+heartbeat_enabled = true
 parse_mode = "HTML"
+
+[scanner_us]
+enabled = true
+timezone = "America/New_York"
+symbols_file = "data/reference/symbols_us.csv"
+daily_scan_hour_kst = 6
+daily_scan_minute_kst = 30
+minimum_daily_value_usd = 10000000
+allow_estimated_intraday_value = false
+
+[yahoo]
+request_timeout_seconds = 12
+minimum_request_interval_seconds = 0.10
+user_agent = "Mozilla/5.0 KRXStockScanner/0.1"

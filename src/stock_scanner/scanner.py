@@ -54,14 +54,18 @@ def _record_results(
     return results
 
 def scan_symbol(
-    symbol: Symbol, provider: NaverProvider, store: Store,
+    symbol: Symbol, provider: Any, store: Store,
     settings: dict[str, Any], session_date: date,
 ) -> list[Evaluation]:
+    is_us = symbol.market.upper() in ("NASDAQ", "NYSE", "AMEX")
     daily = provider.daily_bars(symbol, count=160)
     completed_daily = [row for row in daily if row.is_complete and row.timestamp.date() < session_date]
     if not completed_daily:
         return []
-    minimum_value = float(settings["scanner"].get("minimum_daily_value_krw", 0))
+    if is_us:
+        minimum_value = float(settings.get("scanner_us", {}).get("minimum_daily_value_usd", 10_000_000))
+    else:
+        minimum_value = float(settings.get("scanner", {}).get("minimum_daily_value_krw", 0))
     recent_daily_values = [row.close * row.volume for row in completed_daily[-20:] if row.volume > 0]
     if recent_daily_values and sum(recent_daily_values) / len(recent_daily_values) < minimum_value:
         return []

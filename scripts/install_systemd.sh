@@ -53,7 +53,7 @@ User=$service_user
 Group=$service_group
 WorkingDirectory=$project_root_q
 Environment=$pythonpath_q
-ExecStart=$python_bin_q -m stock_scanner.cli run
+ExecStart=$python_bin_q -m stock_scanner.cli run --market=all
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
@@ -69,7 +69,7 @@ EOF
 
 cat >"$refresh_unit" <<EOF
 [Unit]
-Description=Refresh KOSPI/KOSDAQ scanner universe
+Description=Refresh KRX & US scanner universe
 After=network-online.target
 
 [Service]
@@ -78,7 +78,7 @@ User=$service_user
 Group=$service_group
 WorkingDirectory=$project_root_q
 Environment=$pythonpath_q
-ExecStart=$python_bin_q -m stock_scanner.cli refresh-universe
+ExecStart=$python_bin_q -m stock_scanner.cli refresh-universe --market=all
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full

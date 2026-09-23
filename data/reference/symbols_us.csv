@@ -1,0 +1,121 @@
+﻿code,name,market,security_type,enabled
+MU.O,Micron Technology  Inc.,NASDAQ,COMMON,1
+SNDK.O,SanDisk Corporation,NASDAQ,COMMON,1
+NVDA.O,NVIDIA Corporation,NASDAQ,COMMON,1
+META.O,Meta Platforms  Inc.,NASDAQ,COMMON,1
+AMD.O,Advanced Micro Devices  Inc.,NASDAQ,COMMON,1
+AAPL.O,Apple Inc.,NASDAQ,COMMON,1
+MSFT.O,Microsoft Corporation,NASDAQ,COMMON,1
+AMZN.O,Amazon.com Inc,NASDAQ,COMMON,1
+TSLA.O,Tesla Inc,NASDAQ,COMMON,1
+GOOGL.O,Alphabet Inc. Class A,NASDAQ,COMMON,1
+AVGO.O,Broadcom Inc,NASDAQ,COMMON,1
+GOOG.O,Alphabet Inc. Class C,NASDAQ,COMMON,1
+MRVL.O,Marvell Technology  Inc.,NASDAQ,COMMON,1
+STX.O,Seagate Technology Holdings PLC,NASDAQ,COMMON,1
+LITE.O,Lumentum Holdings Inc.,NASDAQ,COMMON,1
+PLTR.O,Palantir Technologies Inc.,NASDAQ,COMMON,1
+WDC.O,Western Digital Corp,NASDAQ,COMMON,1
+SHOP.O,Shopify Inc.,NASDAQ,COMMON,1
+NBIS.O,Nebius Group NV,NASDAQ,COMMON,1
+SKHY.O,SK hynix Inc. ADR,NASDAQ,COMMON,1
+CSCO.O,Cisco Systems Inc,NASDAQ,COMMON,1
+WBD.O,Warner Bros. Discovery  Inc.,NASDAQ,COMMON,1
+LNW.O,Light & Wonder Inc,NASDAQ,COMMON,1
+PANW.O,Palo Alto Networks  Inc.,NASDAQ,COMMON,1
+LRCX.O,Lam Research Corporation,NASDAQ,COMMON,1
+AMAT.O,Applied Materials Inc,NASDAQ,COMMON,1
+ARM.O,ARM Holdings PLC ADR,NASDAQ,COMMON,1
+BKNG.O,Booking Holdings Inc.,NASDAQ,COMMON,1
+QCOM.O,QUALCOMM Incorporated,NASDAQ,COMMON,1
+TXN.O,Texas Instruments Inc,NASDAQ,COMMON,1
+WMT.O,Walmart Inc.,NASDAQ,COMMON,1
+MPWR.O,Monolithic Power Systems Inc,NASDAQ,COMMON,1
+ASML.O,ASML Holding N.V. ADR,NASDAQ,COMMON,1
+HOOD.O,Robinhood Markets  Inc.,NASDAQ,COMMON,1
+ALAB.O,Astera Labs  Inc.,NASDAQ,COMMON,1
+COST.O,Costco Wholesale Corp,NASDAQ,COMMON,1
+ADBE.O,Adobe Inc,NASDAQ,COMMON,1
+KLAC.O,KLA Corporation,NASDAQ,COMMON,1
+EXPE.O,Expedia Group  Inc.,NASDAQ,COMMON,1
+SOFI.O,SoFi Technologies  Inc.,NASDAQ,COMMON,1
+MELI.O,MercadoLibre  Inc.,NASDAQ,COMMON,1
+IREN.O,IREN Limited,NASDAQ,COMMON,1
+CRDO.O,Credo Technology Group Holding Ltd,NASDAQ,COMMON,1
+AMGN.O,Amgen Inc,NASDAQ,COMMON,1
+COIN.O,Coinbase Global Inc,NASDAQ,COMMON,1
+INTU.O,Intuit Inc.,NASDAQ,COMMON,1
+PYPL.O,PayPal Holdings  Inc.,NASDAQ,COMMON,1
+CBRS.O,Cerebras Systems Inc,NASDAQ,COMMON,1
+SMCI.O,Super Micro Computer Inc,NASDAQ,COMMON,1
+ADI.O,Analog Devices  Inc.,NASDAQ,COMMON,1
+TMUS.O,T-Mobile US Inc,NASDAQ,COMMON,1
+APP.O,AppLovin Corporation,NASDAQ,COMMON,1
+HON.O,Honeywell International Inc.,NASDAQ,COMMON,1
+CMCSA.O,Comcast Corporation,NASDAQ,COMMON,1
+DASH.O,DoorDash  Inc.,NASDAQ,COMMON,1
+PEP.O,PepsiCo  Inc.,NASDAQ,COMMON,1
+OKTA.O,Okta  Inc.,NASDAQ,COMMON,1
+AAL.O,American Airlines Group Inc.,NASDAQ,COMMON,1
+NXPI.O,NXP Semiconductors NV,NASDAQ,COMMON,1
+TER.O,Teradyne  Inc.,NASDAQ,COMMON,1
+DELL.K,Dell Technologies Inc,NYSE,COMMON,1
+TSM,Taiwan Semiconductor Manufacturing Company Limited ADR,NYSE,COMMON,1
+ORCL.K,Oracle Corporation,NYSE,COMMON,1
+JPM,JPMorgan Chase & Co.,NYSE,COMMON,1
+V,Visa Inc.,NYSE,COMMON,1
+CRM,Salesforce  Inc.,NYSE,COMMON,1
+VLO,Valero Energy Corp,NYSE,COMMON,1
+LLY,Eli Lilly and Company,NYSE,COMMON,1
+BAC,Bank of America Corporation,NYSE,COMMON,1
+COHR.K,Coherent Corp.,NYSE,COMMON,1
+AZO,AutoZone  Inc.,NYSE,COMMON,1
+XOM,Exxonmobil Holdings Corp,NYSE,COMMON,1
+MA,Mastercard Incorporated,NYSE,COMMON,1
+GEV,GE Vernova Inc.,NYSE,COMMON,1
+RCL,Royal Caribbean Cruises Ltd.,NYSE,COMMON,1
+GS,The Goldman Sachs Group  Inc.,NYSE,COMMON,1
+CVX,Chevron Corporation,NYSE,COMMON,1
+UBER.K,Uber Technologies  Inc.,NYSE,COMMON,1
+MPC,Marathon Petroleum Corporation,NYSE,COMMON,1
+BABA.K,Alibaba Group Holding Limited ADR,NYSE,COMMON,1
+NOW,ServiceNow  Inc.,NYSE,COMMON,1
+SCHW.K,The Charles Schwab Corporation,NYSE,COMMON,1
+MRK,Merck & Co Inc,NYSE,COMMON,1
+CAT,Caterpillar Inc,NYSE,COMMON,1
+HD,The Home Depot  Inc.,NYSE,COMMON,1
+AXP,American Express Company,NYSE,COMMON,1
+MS,Morgan Stanley,NYSE,COMMON,1
+BA,Boeing Co,NYSE,COMMON,1
+KO,Coca-Cola Co,NYSE,COMMON,1
+VZ,Verizon Communications Inc,NYSE,COMMON,1
+JNJ,Johnson & Johnson,NYSE,COMMON,1
+C,Citigroup Inc.,NYSE,COMMON,1
+PM,Philip Morris International Inc.,NYSE,COMMON,1
+TMO,Thermo Fisher Scientific Inc,NYSE,COMMON,1
+WFC,Wells Fargo & Company,NYSE,COMMON,1
+TJX,The TJX Companies  Inc.,NYSE,COMMON,1
+ONON.K,On Holding AG,NYSE,COMMON,1
+MDT,Medtronic PLC,NYSE,COMMON,1
+MCD,McDonald's Corp,NYSE,COMMON,1
+ALL,Allstate Corp,NYSE,COMMON,1
+CRCL.K,Circle Internet Group  Inc,NYSE,COMMON,1
+TWLO.K,Twilio Inc.,NYSE,COMMON,1
+BMNR.K,BitMine Immersion Technologies  Inc.,NYSE,COMMON,1
+NOK,Nokia Oyj ADR,NYSE,COMMON,1
+NKE,NIKE  Inc.,NYSE,COMMON,1
+COP,ConocoPhillips,NYSE,COMMON,1
+IBM,International Business Machines Corporation,NYSE,COMMON,1
+APH,Amphenol Corp,NYSE,COMMON,1
+GE,General Electric Company,NYSE,COMMON,1
+DE,Deere & Co,NYSE,COMMON,1
+PSX,Phillips 66,NYSE,COMMON,1
+GLW,Corning Incorporated,NYSE,COMMON,1
+HPE,Hewlett Packard Enterprise Company,NYSE,COMMON,1
+DHR,Danaher Corporation,NYSE,COMMON,1
+UNP,Union Pacific Corporation,NYSE,COMMON,1
+PGR,The Progressive Corporation,NYSE,COMMON,1
+SPOT.K,Spotify Technology S.A.,NYSE,COMMON,1
+NU,Nu Holdings Ltd.,NYSE,COMMON,1
+NVO,Novo Nordisk A/S ADR,NYSE,COMMON,1
+BMY,Bristol-Myers Squibb Company,NYSE,COMMON,1
