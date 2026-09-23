@@ -12,9 +12,13 @@ only when it is S-grade and #2 is not; otherwise #2 wins.
 The #4 invalidation reference is below the confirmed re-ignition candle's low
 with an ATR buffer, matching the live bot's structural stop concept. This is
 an informational level, not a stop order.
-Candidate alerts show a chase ceiling, not an executable order. If the current
-day's open appears in the daily feed, the alert labels a gap above the ceiling
-or below invalidation. When it is absent, the gap is explicitly unverified.
+Candidate alerts show a chase ceiling, not an executable order. To prevent FOMO
+and excessive chase after extended candles, the signal candle's close must not
+exceed the prior high by more than `maximum_extension_pct` (default: 3.0%).
+Any candidate closing above `prior_high * (1 + maximum_extension_pct)` is strictly
+rejected. Furthermore, `chase_limit` is bounded by this extension cap ceiling.
+If the current day's open appears in the daily feed, the alert labels a gap above
+the ceiling or below invalidation. When it is absent, the gap is explicitly unverified.
 The current price must always be checked independently; the daily feed is not
 a live quote and the scanner never places orders.
 

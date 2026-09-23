@@ -59,6 +59,10 @@ def evaluate(
     prior_high = max(row.high for row in rows[-16:-1])
     if signal.high < prior_high - float(config.get("maximum_high_gap_atr", 3.0)) * volatility:
         return None
+    maximum_extension_pct = float(config.get("maximum_extension_pct", 0.03))
+    max_extension_price = prior_high * (1.0 + maximum_extension_pct)
+    if signal.close > max_extension_price:
+        return None
 
     min_bars = int(config.get("minimum_compression_bars", 4))
     max_bars = int(config.get("maximum_compression_bars", 15))
@@ -115,6 +119,7 @@ def evaluate(
     chase_limit = min(
         signal.close + float(config.get("maximum_chase_atr", 0.5)) * volatility,
         signal.close * (1 + float(config.get("maximum_chase_pct", 0.03))),
+        max_extension_price,
     )
     strong = (
         volume_ratio >= float(config.get("s_grade_signal_value_ratio", 2.0))
@@ -136,6 +141,8 @@ def evaluate(
             "reset_low": rows[reset_index].low,
             "reset_ema50": ema50[reset_index],
             "prior_high": prior_high,
+            "maximum_extension_pct": maximum_extension_pct * 100,
+            "max_extension_price": max_extension_price,
             "compression_start": base[0].timestamp.date().isoformat(),
             "compression_end": base[-1].timestamp.date().isoformat(),
             "compression_bars": len(base),

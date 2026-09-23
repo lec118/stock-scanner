@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import json
 import time
-import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
-from typing import Sequence
+from collections.abc import Callable
+from datetime import date, datetime, time as clock_time, timedelta, timezone
+from typing import Any
 
 try:
     import zoneinfo
@@ -22,6 +22,14 @@ def to_reuters_code(symbol: Symbol) -> str:
     return symbol.code.strip()
 
 
+def is_us_daily_bar_complete(bar_date: date, now: datetime) -> bool:
+    """Mark the current ET trading day complete only after a finality buffer."""
+    local_now = now.astimezone(ET_ZONE)
+    if bar_date < local_now.date():
+        return True
+    return bar_date == local_now.date() and local_now.time() >= clock_time(16, 15)
+
+
 class NaverUSProvider:
     """Naver Finance overseas daily chart reader."""
 
@@ -32,10 +40,12 @@ class NaverUSProvider:
         timeout: float = 15.0,
         min_interval: float = 0.15,
         user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        now_fn: Callable[[], datetime] | None = None,
     ):
         self.timeout = timeout
         self.min_interval = min_interval
         self.user_agent = user_agent
+        self._now_fn = now_fn or (lambda: datetime.now(ET_ZONE))
         self._last_request = 0.0
 
     def _get_json(self, url: str) -> Any:
@@ -74,6 +84,7 @@ class NaverUSProvider:
             raise DataUnavailable(f"Unexpected Naver US chart response for {symbol.code}: {data}")
 
         rows: list[Bar] = []
+        now = self._now_fn()
         for item in data:
             if not isinstance(item, dict):
                 continue
@@ -105,7 +116,7 @@ class NaverUSProvider:
                     traded_value=traded_val,
                     estimated_traded_value=traded_val,
                     value_quality="close_x_volume",
-                    is_complete=True,
+                    is_complete=is_us_daily_bar_complete(dt.date(), now),
                     source="naver:foreign-day",
                 )
             )

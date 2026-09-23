@@ -9,12 +9,15 @@ from pathlib import Path
 
 from stock_scanner.config import env, load_env_file, load_settings
 from stock_scanner.data.naver import NaverProvider
+from stock_scanner.data.naver_us import NaverUSProvider
 from stock_scanner.data.provider import DataUnavailable
 from stock_scanner.data.resample import resample_session
+from stock_scanner.data.us import USDailyProvider
+from stock_scanner.data.yahoo import YahooProvider
 from stock_scanner.research.replay import load_verified_csv
 from stock_scanner.scanner import scan_symbol
-from stock_scanner.scheduler import run_loop
-from stock_scanner.signals import render_telegram
+from stock_scanner.scheduler import DailyJob, run_daily_jobs
+from stock_scanner.signals import render_summary, render_telegram
 from stock_scanner.storage import Store
 from stock_scanner.telegram import TelegramSender
 from stock_scanner.universe import NaverUniverseProvider, load_symbols, refresh_symbols_file
@@ -51,18 +54,23 @@ def command_probe(args: argparse.Namespace, root: Path, settings: dict) -> int:
     return 0
 
 
-from stock_scanner.data.naver_us import NaverUSProvider
-from stock_scanner.signals import render_summary, render_telegram
 from stock_scanner.universe_us import NaverUSUniverseProvider, refresh_us_symbols_file
 
 
-def us_provider_from(settings: dict) -> NaverUSProvider:
-    config = settings.get("naver", {})
-    return NaverUSProvider(
-        timeout=float(config.get("request_timeout_seconds", 15)),
-        min_interval=float(config.get("minimum_request_interval_seconds", 0.15)),
-        user_agent=str(config.get("user_agent", "Mozilla/5.0 KRXStockScanner/0.1")),
+def us_provider_from(settings: dict) -> USDailyProvider:
+    naver_config = settings.get("naver", {})
+    yahoo_config = settings.get("yahoo", {})
+    primary = NaverUSProvider(
+        timeout=float(naver_config.get("request_timeout_seconds", 15)),
+        min_interval=float(naver_config.get("minimum_request_interval_seconds", 0.15)),
+        user_agent=str(naver_config.get("user_agent", "Mozilla/5.0 KRXStockScanner/0.1")),
     )
+    fallback = YahooProvider(
+        timeout=float(yahoo_config.get("request_timeout_seconds", 12)),
+        min_interval=float(yahoo_config.get("minimum_request_interval_seconds", 0.10)),
+        user_agent=str(yahoo_config.get("user_agent", "Mozilla/5.0 KRXStockScanner/0.1")),
+    )
+    return USDailyProvider(primary, fallback)
 
 
 def make_scan_once(root: Path, settings: dict, market: str = "krx"):
@@ -138,27 +146,39 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
 def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
     target_market = getattr(args, "market", "krx").lower()
     markets = ["krx", "us"] if target_market == "all" else [target_market]
+    us_enabled = bool(settings.get("scanner_us", {}).get("enabled", False))
+    if target_market == "us" and not us_enabled:
+        print("US scanner is disabled in config/settings.toml", file=sys.stderr)
+        return 2
+    if not us_enabled:
+        markets = [market for market in markets if market != "us"]
 
     all_success = True
-    for m in markets:
-        scan_once, store = make_scan_once(root, settings, market=m)
-        try:
-            if args.once:
+    resources = [(market, *make_scan_once(root, settings, market=market)) for market in markets]
+    try:
+        if args.once:
+            for _, scan_once, _ in resources:
                 if not scan_once():
                     all_success = False
-            else:
-                scanner_config = settings.get("scanner_us" if m == "us" else "scanner", {})
-                poll_sec = int(settings.get("scanner", {}).get("poll_seconds", 60))
-                shour = int(scanner_config.get("daily_scan_hour_kst" if m == "us" else "daily_scan_hour", 6 if m == "us" else 9))
-                smin = int(scanner_config.get("daily_scan_minute_kst" if m == "us" else "daily_scan_minute", 30 if m == "us" else 5))
-                run_loop(
-                    scan_once,
-                    poll_sec,
-                    daily_only=True,
-                    daily_scan_hour=shour,
-                    daily_scan_minute=smin,
-                )
-        finally:
+            return 0 if all_success else 1
+
+        jobs: list[DailyJob] = []
+        for market, scan_once, _ in resources:
+            scanner_config = settings.get("scanner_us" if market == "us" else "scanner", {})
+            hour_key = "daily_scan_hour_kst" if market == "us" else "daily_scan_hour"
+            minute_key = "daily_scan_minute_kst" if market == "us" else "daily_scan_minute"
+            # A US Monday session is completed on Tuesday KST. Friday is
+            # completed on Saturday KST; KRX runs Monday through Friday.
+            weekdays = frozenset({1, 2, 3, 4, 5} if market == "us" else {0, 1, 2, 3, 4})
+            jobs.append(DailyJob(
+                name=market.upper(), scan_once=scan_once,
+                hour=int(scanner_config.get(hour_key, 6 if market == "us" else 9)),
+                minute=int(scanner_config.get(minute_key, 30 if market == "us" else 5)),
+                weekdays=weekdays,
+            ))
+        run_daily_jobs(jobs, int(settings.get("scanner", {}).get("poll_seconds", 60)))
+    finally:
+        for _, _, store in resources:
             store.close()
     return 0 if all_success else 1
 

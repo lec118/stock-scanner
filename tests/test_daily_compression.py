@@ -73,6 +73,23 @@ class DailyCompressionTests(unittest.TestCase):
         self.assertIsNone(evaluate(SYMBOL, rows[:-1] + [replace(rows[-1], volume=1_000)], settings(), session))
         self.assertIsNone(evaluate(SYMBOL, rows[:-1] + [replace(rows[-1], high=109, close=108)], settings(), session))
 
+    def test_breakout_extension_beyond_cap_is_rejected(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        # prior_high is 109. 109 * 1.03 = 112.27. Close 113.0 exceeds 3% cap.
+        overextended = rows[:-1] + [replace(rows[-1], high=114, close=113)]
+        self.assertIsNone(evaluate(SYMBOL, overextended, settings(), session))
+
+    def test_breakout_within_cap_is_accepted_and_bounds_chase_limit(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        result = evaluate(SYMBOL, rows, settings(), session)
+        self.assertIsNotNone(result)
+        # prior_high is 109. Max extension price is 109 * 1.03 = 112.27
+        self.assertEqual(3.0, result.evidence["maximum_extension_pct"])
+        self.assertAlmostEqual(112.27, result.evidence["max_extension_price"], places=2)
+        self.assertLessEqual(result.chase_limit, result.evidence["max_extension_price"])
+
     def test_no_dry_up_or_broken_support_is_rejected(self):
         rows = example_bars()
         session = rows[-1].timestamp.date() + timedelta(days=1)

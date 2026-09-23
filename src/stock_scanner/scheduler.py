@@ -1,12 +1,55 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from stock_scanner.market_calendar import is_scan_boundary, regular_session_open
 
 KST = timezone(timedelta(hours=9), name="KST")
+
+
+@dataclass(frozen=True, slots=True)
+class DailyJob:
+    name: str
+    scan_once: Callable[[], bool | None]
+    hour: int
+    minute: int
+    weekdays: frozenset[int]
+
+
+def run_daily_cycle(
+    jobs: list[DailyJob], last_runs: dict[str, tuple[int, int, int]], now: datetime,
+) -> None:
+    """Run every due market once without letting one market block the other."""
+    local_now = now.astimezone(KST)
+    today = (local_now.year, local_now.month, local_now.day)
+    for job in jobs:
+        if local_now.weekday() not in job.weekdays:
+            continue
+        if (local_now.hour, local_now.minute) < (job.hour, job.minute):
+            continue
+        if last_runs.get(job.name) == today:
+            continue
+        try:
+            succeeded = job.scan_once()
+        except Exception as exc:
+            print(f"[Scheduler] {job.name} scan failed: {type(exc).__name__}: {exc}")
+            continue
+        # A failed Telegram delivery is retryable. Successful alert identities
+        # are already de-duplicated by Store, so retrying cannot duplicate them.
+        if succeeded is not False:
+            last_runs[job.name] = today
+
+
+def run_daily_jobs(jobs: list[DailyJob], poll_seconds: int = 60) -> None:
+    if not jobs:
+        raise ValueError("at least one daily job is required")
+    last_runs: dict[str, tuple[int, int, int]] = {}
+    while True:
+        run_daily_cycle(jobs, last_runs, datetime.now(KST))
+        time.sleep(max(15, poll_seconds))
 
 
 def run_loop(

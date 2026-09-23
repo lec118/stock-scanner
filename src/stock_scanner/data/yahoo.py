@@ -4,17 +4,11 @@ import json
 import time
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
-from typing import Sequence
-
-try:
-    import zoneinfo
-    ET_ZONE = zoneinfo.ZoneInfo("America/New_York")
-except Exception:
-    # Fallback to fixed offset UTC-4 (EDT) or UTC-5 (EST)
-    ET_ZONE = timezone(timedelta(hours=-4), name="EDT")
+from collections.abc import Callable
+from datetime import date, datetime, timezone
 
 from stock_scanner.data.provider import DataCoverage, DataUnavailable
+from stock_scanner.data.naver_us import ET_ZONE, is_us_daily_bar_complete
 from stock_scanner.data.validation import validate_bars
 from stock_scanner.models import Bar, Symbol
 
@@ -29,10 +23,12 @@ class YahooProvider:
         timeout: float = 12.0,
         min_interval: float = 0.1,
         user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        now_fn: Callable[[], datetime] | None = None,
     ):
         self.timeout = timeout
         self.min_interval = min_interval
         self.user_agent = user_agent
+        self._now_fn = now_fn or (lambda: datetime.now(ET_ZONE))
         self._last_request = 0.0
 
     def _get(self, url: str, params: dict[str, object] | None = None) -> bytes:
@@ -58,7 +54,11 @@ class YahooProvider:
         return payload
 
     def daily_bars(self, symbol: Symbol, count: int = 250) -> list[Bar]:
-        url = self.CHART_URL.format(ticker=symbol.code)
+        ticker = symbol.code
+        if ticker.endswith((".O", ".N", ".A")):
+            ticker = ticker.rsplit(".", 1)[0]
+        ticker = ticker.replace(".", "-")
+        url = self.CHART_URL.format(ticker=ticker)
         # Determine range parameter based on requested count (approx 250 trading days per year)
         query_range = "2y" if count > 200 else ("1y" if count > 80 else "6mo")
         payload = self._get(url, {"range": query_range, "interval": "1d"})
@@ -82,6 +82,7 @@ class YahooProvider:
         volumes = quote.get("volume", [])
 
         rows: list[Bar] = []
+        now = self._now_fn()
         for i, ts in enumerate(timestamps):
             o = opens[i] if i < len(opens) else None
             h = highs[i] if i < len(highs) else None
@@ -112,7 +113,7 @@ class YahooProvider:
                     traded_value=traded_val,
                     estimated_traded_value=traded_val,
                     value_quality="close_x_volume",
-                    is_complete=True,
+                    is_complete=is_us_daily_bar_complete(bar_date, now),
                     source="yahoo:v8-chart",
                 )
             )
