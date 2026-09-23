@@ -89,7 +89,11 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
         provider = provider_from(settings)
 
     symbols_path = resolve(root, symbols_rel)
-    store = Store(resolve(root, settings["scanner"]["database"]))
+    db_path = resolve(root, settings["scanner"]["database"])
+    store = Store(db_path)
+    from stock_scanner.tracker import PerformanceTracker
+    tracker = PerformanceTracker(db_path)
+
     telegram_config = settings.get("telegram", {})
     sender = None
     if telegram_config.get("enabled"):
@@ -130,6 +134,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
                         store.record_alert(identity, "sent" if delivery.ok else "failed", delivery.detail)
                         if delivery.ok:
                             funnel["alerts"] += 1
+                            tracker.record_recommendation(result)
                         else:
                             delivery_failed = True
                     else:
@@ -137,6 +142,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
                         print()
                         store.record_alert(identity, "stdout", "telegram disabled")
                         funnel["alerts"] += 1
+                        tracker.record_recommendation(result)
             except Exception as exc:
                 funnel["errors"].append(f"{symbol.code}:{type(exc).__name__}:{exc}")
 
@@ -337,6 +343,26 @@ def command_ai_briefing(args: argparse.Namespace, root: Path, settings: dict) ->
     return 0
 
 
+def command_tracker(args: argparse.Namespace, root: Path, settings: dict) -> int:
+    from stock_scanner.tracker import PerformanceTracker
+
+    db_path = resolve(root, settings["scanner"]["database"])
+    tracker = PerformanceTracker(db_path)
+    try:
+        report = tracker.render_telegram_report()
+        print(report)
+        if getattr(args, "telegram", False):
+            token = env("TELEGRAM_BOT_TOKEN")
+            chat_id = env("TELEGRAM_CHAT_ID")
+            if token and chat_id:
+                sender = TelegramSender(token, chat_id)
+                delivery = sender.send(report)
+                print(f"[Tracker] Telegram send: {'SUCCESS' if delivery.ok else 'FAILED'}")
+    finally:
+        tracker.close()
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
         description="KRX & US completed-daily #2/#4 recommender (no trading)"
@@ -360,6 +386,8 @@ def parser() -> argparse.ArgumentParser:
     briefing = commands.add_parser("ai-briefing", help="evaluate market regime and send morning briefing")
     briefing.add_argument("--no-telegram", action="store_true", help="do not send Telegram message")
     briefing.add_argument("--model", default=None, help="OpenAI model override (e.g. gpt-4o, gpt-4o-mini)")
+    tr_parser = commands.add_parser("tracker", help="view paper trading performance and PnL logs")
+    tr_parser.add_argument("--telegram", action="store_true", help="send tracker report to Telegram")
     commands.add_parser("status")
     return result
 
@@ -381,6 +409,8 @@ def main() -> None:
         code = command_refresh_universe(args, root, settings)
     elif args.command == "ai-briefing":
         code = command_ai_briefing(args, root, settings)
+    elif args.command == "tracker":
+        code = command_tracker(args, root, settings)
     else:
         code = command_status(root, settings)
     raise SystemExit(code)

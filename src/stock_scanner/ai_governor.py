@@ -1,23 +1,18 @@
 """AI Market Regime Governor for Stock Scanner.
 
-Collects macro stock market indicators (KOSPI/KOSDAQ moving averages, USD/KRW exchange rate,
-US S&P 500 & NASDAQ indices, and leading sectors), queries OpenAI API (gpt-4o / gpt-4o-mini)
-to evaluate the market regime (BULL, CHOP, BEAR), persists regime_state.json atomically,
-and sends clean Telegram morning briefings.
-
-Includes a zero-dependency deterministic fallback so the scanner operates safely even
-if OpenAI API is unreachable or not configured.
+Collects public stock-market indicators and evaluates BULL/CHOP/BEAR with
+deterministic rules. A paid OpenAI API call requires explicit operator opt-in.
+Regime state is written atomically and used only while valid and fresh.
 """
 from __future__ import annotations
 
+import html
 import json
 import math
 import os
 import re
 import tempfile
 import time
-import urllib.error
-import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta, timezone
@@ -25,12 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from stock_scanner.config import env, load_env_file
-from stock_scanner.models import Bar, Symbol
 from stock_scanner.telegram import TelegramSender
 
 KST = timezone(timedelta(hours=9), name="KST")
 DEFAULT_MODEL = os.getenv("OPENAI_REGIME_MODEL", "gpt-4o")
-MAX_STATE_AGE_MS = 18 * 60 * 60 * 1000  # 18 hours validity
+PAID_API_OPT_IN = "STOCK_SCANNER_PAID_API"
+MAX_STATE_AGE_MS = 24 * 60 * 60 * 1000  # Covers the following US close (06:30 KST)
 DEFAULT_STATE_REL_PATH = "state/regime_state.json"
 
 BASELINE_PARAMS: dict[str, Any] = {
@@ -150,11 +145,18 @@ def fetch_top_sectors() -> list[dict[str, Any]]:
         return []
 
 
-def collect_macro_metrics() -> dict[str, Any]:
+def collect_macro_metrics(now_dt: datetime | None = None) -> dict[str, Any]:
     """Collect comprehensive macro metrics for KRX & US markets."""
-    now_dt = datetime.now(KST)
-    kospi_bars = fetch_krx_index_daily("KOSPI", count=70)
-    kosdaq_bars = fetch_krx_index_daily("KOSDAQ", count=70)
+    now_dt = now_dt or datetime.now(KST)
+    # The 08:50 briefing must never classify an unfinished current-day bar.
+    # A late service restart may run after the market close, when it is valid.
+    complete_today = now_dt.hour >= 16
+    def completed(rows: list[tuple[date, float]]) -> list[tuple[date, float]]:
+        return [row for row in rows if row[0] < now_dt.date()
+                or (complete_today and row[0] == now_dt.date())]
+
+    kospi_bars = completed(fetch_krx_index_daily("KOSPI", count=70))
+    kosdaq_bars = completed(fetch_krx_index_daily("KOSDAQ", count=70))
     usdkrw = fetch_usdkrw_exchange()
     sp500 = fetch_us_index_basic(".INX")
     nasdaq = fetch_us_index_basic(".IXIC")
@@ -173,8 +175,15 @@ def collect_macro_metrics() -> dict[str, Any]:
 
     kospi_curr, kospi_chg, kospi_sma20, kospi_sma60 = calc_mas(kospi_bars)
     kosdaq_curr, kosdaq_chg, kosdaq_sma20, kosdaq_sma60 = calc_mas(kosdaq_bars)
+    latest_allowed = now_dt.date() - timedelta(days=7)
+    index_data_valid = all(
+        len(bars) >= 60 and bars[-1][0] >= latest_allowed
+        and all(math.isfinite(close) and close > 0 for _, close in bars[-60:])
+        for bars in (kospi_bars, kosdaq_bars)
+    )
 
     return {
+        "index_data_valid": index_data_valid,
         "timestamp": now_dt.strftime("%Y-%m-%d %H:%M:%S KST"),
         "date": now_dt.strftime("%Y-%m-%d"),
         "kospi": {
@@ -193,7 +202,7 @@ def collect_macro_metrics() -> dict[str, Any]:
             "above_sma20": kosdaq_curr >= kosdaq_sma20 if kosdaq_sma20 else True,
             "above_sma60": kosdaq_curr >= kosdaq_sma60 if kosdaq_sma60 else True,
         },
-        "usdkrw": usdkrw or {"rate": 1350.0, "change_ratio": 0.0},
+        "usdkrw": usdkrw or {"rate": 0.0, "change_ratio": 0.0},
         "sp500": sp500 or {"name": "S&P 500", "price": 0.0, "change_ratio": 0.0},
         "nasdaq": nasdaq or {"name": "NASDAQ", "price": 0.0, "change_ratio": 0.0},
         "leading_sectors": sectors[:5],
@@ -202,6 +211,8 @@ def collect_macro_metrics() -> dict[str, Any]:
 
 def fallback_rule_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
     """100% Deterministic rule-based regime evaluator if OpenAI is disabled or fails."""
+    if metrics.get("index_data_valid") is False:
+        return _unavailable("INSUFFICIENT_KRX_INDEX_DATA")
     kospi = metrics.get("kospi", {})
     kosdaq = metrics.get("kosdaq", {})
     usdkrw = metrics.get("usdkrw", {})
@@ -213,7 +224,8 @@ def fallback_rule_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
     nasdaq_chg = nasdaq.get("change_ratio", 0.0)
 
     # Classification logic
-    if (kospi_above_20 and kospi_above_60) and (kosdaq_above_20 or nasdaq_chg > -1.0):
+    nasdaq_stable = nasdaq.get("price", 0.0) > 0 and nasdaq_chg > -1.0
+    if (kospi_above_20 and kospi_above_60) and (kosdaq_above_20 or nasdaq_stable):
         regime = "BULL"
         allow_entries = True
         only_s_grade = False
@@ -238,7 +250,10 @@ def fallback_rule_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
         trend_min_rr = 1.8
         guide = "박스권 혼조세 국면. 휩소 방지를 위해 거래량 폭발 S등급 주도주만 선별 추천."
 
-    sectors_summary = ", ".join(f"{s['sector']}({s['change_ratio']:+.1f}%)" for s in metrics.get("leading_sectors", [])[:3])
+    sectors_summary = ", ".join(
+        f"{html.escape(str(s['sector']))}({s['change_ratio']:+.1f}%)"
+        for s in metrics.get("leading_sectors", [])[:3]
+    )
     briefing = (
         f"<b>[📊 오늘의 시장 국면: {regime} {'🟢' if regime == 'BULL' else '🟡' if regime == 'CHOP' else '🔴'}]</b>\n"
         f"• 코스피: {kospi.get('price'):,.2f}pt ({kospi.get('change_pct', 0):+.2f}%) / 20일선 {kospi.get('sma20'):,.2f}pt\n"
@@ -268,6 +283,8 @@ def fallback_rule_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
 
 def evaluate_with_openai(metrics: dict[str, Any], model_name: str = DEFAULT_MODEL) -> dict[str, Any] | None:
     """Evaluate market regime using OpenAI API (gpt-4o / gpt-4o-mini) via standard urllib."""
+    if os.getenv(PAID_API_OPT_IN) != "1":
+        return None
     api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
         return None
@@ -345,20 +362,35 @@ Return JSON format:
             parsed["telegram_briefing"] = briefing.strip()
             return parsed
     except Exception as exc:
-        print(f"[AI Governor] OpenAI API call failed ({type(exc).__name__}: {exc}). Falling back to rules.")
+        print(f"[AI Governor] OpenAI API call failed ({type(exc).__name__}). Falling back to rules.")
         return None
 
 
 def validate_regime_state(payload: Any, now_ms: int) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("regime") not in {"BULL", "CHOP", "BEAR"}:
         raise ValueError("Invalid regime")
-    created = payload.get("generated_at_ms", 0)
-    if not 0 <= int(now_ms) - created <= MAX_STATE_AGE_MS:
+    if payload.get("control_enabled", True) is not True:
+        raise ValueError("Disabled regime state")
+    created = payload.get("generated_at_ms")
+    if type(created) is not int or not 0 <= now_ms - created <= MAX_STATE_AGE_MS:
         raise ValueError("Stale or future-dated regime state")
 
     params = payload.get("dynamic_params", {})
     if not isinstance(params, dict) or type(params.get("allow_new_entries")) is not bool:
         raise ValueError("Invalid dynamic params")
+    if payload["regime"] == "BEAR" and params["allow_new_entries"]:
+        raise ValueError("Bear regime cannot enable new entries")
+    if type(params.get("only_s_grade_in_chop")) is not bool:
+        raise ValueError("Invalid grade control")
+    for name, lower, upper in (
+        ("min_vol_ratio", 1.0, 3.0),
+        ("max_comp_atr", 1.0, 5.0),
+        ("trend_min_rr", 0.5, 3.0),
+    ):
+        value = params.get(name)
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not lower <= value <= upper):
+            raise ValueError(f"Invalid {name}")
 
     return {
         **payload,
@@ -379,16 +411,20 @@ def run_governor_cycle(
     metrics = collect_macro_metrics()
     fallback = fallback_rule_evaluation(metrics)
 
-    decision = evaluate_with_openai(metrics, model_name=model_name) or fallback
-    decision["generated_at_ms"] = int(time.time() * 1000)
+    decision = fallback
+    if fallback["regime"] != "UNKNOWN":
+        decision = evaluate_with_openai(metrics, model_name=model_name) or fallback
+    generated_at_ms = int(time.time() * 1000)
+    decision["generated_at_ms"] = generated_at_ms
 
     state_path = project_root / DEFAULT_STATE_REL_PATH
-    try:
-        decision = validate_regime_state(decision, decision["generated_at_ms"])
-    except Exception as exc:
-        print(f"[AI Governor] Validation error ({exc}); using fallback rules.")
-        decision = fallback
-        decision["generated_at_ms"] = int(time.time() * 1000)
+    if decision["regime"] != "UNKNOWN":
+        try:
+            decision = validate_regime_state(decision, generated_at_ms)
+        except ValueError as exc:
+            print(f"[AI Governor] Validation error ({type(exc).__name__}); using fallback rules.")
+            fallback["generated_at_ms"] = generated_at_ms
+            decision = validate_regime_state(fallback, generated_at_ms)
 
     _atomic_write_json(state_path, decision)
     print(f"[AI Governor] Regime evaluated: [{decision['regime']}]. Saved to {state_path}")
@@ -414,6 +450,8 @@ def load_current_regime_state(project_root: Path) -> dict[str, Any]:
     try:
         with open(state_path, "r", encoding="utf-8") as f:
             raw = json.load(f)
+            if isinstance(raw, dict) and raw.get("regime") == "UNKNOWN":
+                return _unavailable(str(raw.get("status", "UNKNOWN")))
             return validate_regime_state(raw, int(time.time() * 1000))
     except Exception as exc:
         return _unavailable(f"INVALID_OR_STALE ({type(exc).__name__})")

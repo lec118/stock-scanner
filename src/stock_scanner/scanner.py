@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from stock_scanner.data.naver import NaverProvider
 from stock_scanner.data.provider import DataUnavailable
 from stock_scanner.data.resample import resample_session
 from stock_scanner.models import Evaluation, Symbol
@@ -70,30 +69,48 @@ def scan_symbol(
     if recent_daily_values and sum(recent_daily_values) / len(recent_daily_values) < minimum_value:
         return []
     store.upsert_bars(daily)
-    daily_result = daily_watch.evaluate(
-        symbol, completed_daily, settings.get("daily_watch", {}), session_date,
-    )
+    governor_config = settings.get("ai_governor", {})
+    regime_state = settings.get("_regime_state") if governor_config.get("enabled", False) else None
+    controlled = isinstance(regime_state, dict) and regime_state.get("control_enabled") is True
+    regime = regime_state["regime"] if controlled else None
+    controls = regime_state["dynamic_params"] if controlled else {}
+    if controls.get("allow_new_entries") is False:
+        return []
+    if regime == "BEAR" and governor_config.get("bear_market_action", "block") == "block":
+        return []
+
+    watch_config = settings.get("daily_watch", {})
+    compression_config = settings.get("daily_compression", {})
+    if controlled:
+        watch_config = {**watch_config, "minimum_rr": max(
+            float(watch_config.get("minimum_rr", 1.5)), controls["trend_min_rr"],
+        )}
+        compression_config = {
+            **compression_config,
+            "minimum_signal_value_ratio": max(
+                float(compression_config.get("minimum_signal_value_ratio", 1.8)),
+                controls["min_vol_ratio"],
+            ),
+            "maximum_compression_range_atr": min(
+                float(compression_config.get("maximum_compression_range_atr", 3.5)),
+                controls["max_comp_atr"],
+            ),
+        }
+    daily_result = daily_watch.evaluate(symbol, completed_daily, watch_config, session_date)
     compression_result = daily_compression.evaluate(
-        symbol, completed_daily, settings.get("daily_compression", {}), session_date,
+        symbol, completed_daily, compression_config, session_date,
     )
     results = _select_daily_signal(daily_result, compression_result)
+    if regime:
+        for result in results:
+            result.evidence["market_regime"] = regime
+    if regime == "CHOP" and (
+        controls["only_s_grade_in_chop"]
+        or governor_config.get("chop_market_filter") == "s_grade_only"
+    ):
+        results = [result for result in results if result.grade == "S"]
     if results and results[0] is compression_result:
         _annotate_opening_gap(compression_result, daily, session_date)
-
-    governor_config = settings.get("ai_governor", {})
-    if governor_config.get("enabled", False) and results:
-        regime_state = settings.get("_regime_state")
-        if regime_state and regime_state.get("regime") != "UNKNOWN":
-            regime = regime_state.get("regime", "UNKNOWN")
-            for r in results:
-                r.evidence["market_regime"] = regime
-
-            if regime == "BEAR" and governor_config.get("bear_market_action", "block") == "block":
-                return []
-            if regime == "CHOP" and governor_config.get("chop_market_filter") == "s_grade_only":
-                results = [r for r in results if r.grade == "S"]
-                if not results:
-                    return []
 
     # ``daily_only`` is an explicit profile boundary, not a hint.  It wins
     # over stale legacy flags and prevents accidental intraday API traffic.
