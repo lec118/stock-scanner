@@ -1,14 +1,21 @@
 from __future__ import annotations
 
 import html
+from datetime import timedelta, timezone
 
-from stock_scanner.models import Evaluation
+from stock_scanner.models import Evaluation, Symbol
+
+KST = timezone(timedelta(hours=9), name="KST")
 
 
 def stock_url(symbol: Symbol) -> str:
-    clean = symbol.code.split(".")[0]
     if symbol.market.upper() in ("NASDAQ", "NYSE", "AMEX"):
+        clean = symbol.code
+        if clean.endswith((".O", ".N", ".A")):
+            clean = clean.rsplit(".", 1)[0]
+        clean = clean.replace(".", "-")
         return f"https://finance.yahoo.com/quote/{clean}"
+    clean = symbol.code
     return f"https://finance.naver.com/item/main.naver?code={clean}"
 
 
@@ -53,12 +60,18 @@ def render_telegram(result: Evaluation) -> str:
     else:
         title, icon = "진입 확인", "✅"
 
-    clean_code = symbol.code.split(".")[0]
+    clean_code = symbol.code.rsplit(".", 1)[0] if is_us else symbol.code
+    if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH"}:
+        signal_label = f"{result.signal_time:%Y-%m-%d} (현지 거래일)"
+    else:
+        signal_label = f"{result.signal_time.astimezone(KST):%Y-%m-%d %H:%M} (KST)"
+    regime = result.evidence.get("market_regime")
+    regime_badge = f" · 장세: <code>{regime} {'🟢' if regime == 'BULL' else '🟡' if regime == 'CHOP' else '🔴'}</code>" if regime else ""
     lines = [
         f"{icon} <b>[{market_badge} · {html.escape(result.strategy)} · {title}]</b>",
         f'<a href="{stock_url(symbol)}"><b>{html.escape(symbol.name)} ({clean_code})</b></a>',
-        f"• 시장: <code>{html.escape(symbol.market)}</code> · 등급: <code>{html.escape(result.grade or '-')}</code>",
-        f"• 시각: <code>{result.signal_time:%Y-%m-%d %H:%M} (KST)</code>",
+        f"• 시장: <code>{html.escape(symbol.market)}</code> · 등급: <code>{html.escape(result.grade or '-')}</code>{regime_badge}",
+        f"• 기준: <code>{signal_label}</code>",
     ]
     evidence = result.evidence
     if result.stage == "DAILY_WATCH":

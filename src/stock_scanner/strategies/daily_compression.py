@@ -1,10 +1,11 @@
 """Daily #4: elevated trend, EMA50 reset, quiet base, then re-ignition.
 
-This adapts the live bot's ZETA/RENDER-style structure to completed KRX daily
-bars. It produces recommendations only; it does not submit orders.
+This adapts the live bot's ZETA/RENDER-style structure to completed KRX or US
+daily bars. It produces recommendations only; it does not submit orders.
 """
 from __future__ import annotations
 
+import math
 from datetime import date
 from statistics import median
 from typing import Any, Sequence
@@ -60,6 +61,8 @@ def evaluate(
     if signal.high < prior_high - float(config.get("maximum_high_gap_atr", 3.0)) * volatility:
         return None
     maximum_extension_pct = float(config.get("maximum_extension_pct", 0.03))
+    if not math.isfinite(maximum_extension_pct) or not 0 <= maximum_extension_pct <= 0.20:
+        return None
     max_extension_price = prior_high * (1.0 + maximum_extension_pct)
     if signal.close > max_extension_price:
         return None

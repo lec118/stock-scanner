@@ -126,9 +126,19 @@ symbols_file = "data/reference/symbols_us.csv"
 daily_scan_hour_kst = 6
 daily_scan_minute_kst = 30
 minimum_daily_value_usd = 10000000
+minimum_market_cap_usd = 1000000000
 allow_estimated_intraday_value = false
 
 [yahoo]
 request_timeout_seconds = 12
 minimum_request_interval_seconds = 0.10
 user_agent = "Mozilla/5.0 KRXStockScanner/0.1"
+
+[ai_governor]
+enabled = true
+model = "gpt-4o"
+briefing_hour = 8
+briefing_minute = 50
+bear_market_action = "block"
+chop_market_filter = "s_grade_only"
+

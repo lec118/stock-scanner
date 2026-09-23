@@ -80,6 +80,21 @@ def scan_symbol(
     if results and results[0] is compression_result:
         _annotate_opening_gap(compression_result, daily, session_date)
 
+    governor_config = settings.get("ai_governor", {})
+    if governor_config.get("enabled", False) and results:
+        regime_state = settings.get("_regime_state")
+        if regime_state and regime_state.get("regime") != "UNKNOWN":
+            regime = regime_state.get("regime", "UNKNOWN")
+            for r in results:
+                r.evidence["market_regime"] = regime
+
+            if regime == "BEAR" and governor_config.get("bear_market_action", "block") == "block":
+                return []
+            if regime == "CHOP" and governor_config.get("chop_market_filter") == "s_grade_only":
+                results = [r for r in results if r.grade == "S"]
+                if not results:
+                    return []
+
     # ``daily_only`` is an explicit profile boundary, not a hint.  It wins
     # over stale legacy flags and prevents accidental intraday API traffic.
     if settings.get("scanner", {}).get("daily_only", False):

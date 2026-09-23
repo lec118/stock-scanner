@@ -1,6 +1,21 @@
-# 국내 주식 일봉 추천 스캐너
+# 국내·미국 주식 일봉 추천 스캐너
 
-트레이딩 봇과 분리된 KOSPI·KOSDAQ 보통주 추천 전용 프로젝트입니다. 계좌 조회·주문·포지션 변경 기능은 구현하지 않았으며 텔레그램 `sendMessage`만 사용합니다.
+트레이딩 봇과 분리된 KOSPI·KOSDAQ 및 NASDAQ·NYSE 보통주 추천 전용 프로젝트입니다. 계좌 조회·주문·포지션 변경 기능은 구현하지 않았으며 텔레그램 `sendMessage`만 사용합니다.
+
+## 시장별 실행 정책
+
+- 국내장: 평일 09:05 KST에 직전 완성 일봉을 평가합니다.
+- 미국장: 화요일~토요일 06:30 KST에 직전 미국 정규장 완성 일봉을 평가합니다.
+- 미국장 현재 거래일은 16:15 ET 이후에만 완성봉으로 인정합니다.
+- 미국 일봉은 네이버 해외증권 데이터를 우선 사용하고, 일시적 장애 시 Yahoo 데이터를 대체 경로로 사용합니다.
+- `run --market all`은 두 시장을 독립적으로 스케줄링하므로 한 시장의 실패가 다른 시장 실행을 막지 않습니다.
+- 미국 공휴일은 현재 공식 거래소 캘린더가 아닌 평일 기준 fallback을 사용합니다.
+
+```powershell
+python -m stock_scanner.cli run --market all
+python -m stock_scanner.cli run --market us --once
+python -m stock_scanner.cli refresh-universe --market all
+```
 
 ## 현재 라이브 전략
 

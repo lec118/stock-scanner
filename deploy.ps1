@@ -46,14 +46,14 @@ print('TELEGRAM_CONFIG_OK')
         Write-Host 'CHECK_OK (no scheduled tasks changed; no messages sent)'
         return
     }
-    Invoke-CheckedPython -Arguments @('-m', 'stock_scanner.cli', 'refresh-universe')
+    Invoke-CheckedPython -Arguments @('-m', 'stock_scanner.cli', 'refresh-universe', '--market', 'all')
 
     $shellPath = Join-Path $PSHOME 'powershell.exe'
     if (-not (Test-Path -LiteralPath $shellPath)) {
         $shellPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     }
     $action = New-ScheduledTaskAction -Execute $shellPath `
-        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$runnerPath`" run" `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$runnerPath`" run --market all" `
         -WorkingDirectory $projectRoot
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
         -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) `
@@ -74,7 +74,7 @@ print('TELEGRAM_CONFIG_OK')
     $koreaClose = [DateTime]::SpecifyKind($koreaNow.Date.AddHours(16).AddMinutes(40), [DateTimeKind]::Unspecified)
     $localClose = [TimeZoneInfo]::ConvertTime($koreaClose, $koreaZone, [TimeZoneInfo]::Local)
     $refreshAction = New-ScheduledTaskAction -Execute $shellPath `
-        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$runnerPath`" refresh-universe" `
+        -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$runnerPath`" refresh-universe --market all" `
         -WorkingDirectory $projectRoot
     Register-ScheduledTask -TaskName 'KRX-Stock-Universe' -Action $refreshAction `
         -Trigger (New-ScheduledTaskTrigger -Daily -At $localClose) -Settings $settings `

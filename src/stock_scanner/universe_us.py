@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import csv
 import json
-import math
 import os
 import time
-import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Iterable, Protocol
+from typing import Any
 
 from stock_scanner.models import Symbol
+from stock_scanner.universe import load_symbols
 
 EXCLUDED_US_NAME_PARTS = (
     "SPAC", "ACQUISITION", "WARRANT", "RIGHTS", "WT", "UNIT", "PFD", "PREFERRED",
@@ -108,26 +107,33 @@ class NaverUSUniverseProvider:
         self._last_request = 0.0
 
     def _get_json(self, url: str) -> Any:
-        wait = self.min_interval - (time.monotonic() - self._last_request)
-        if wait > 0:
-            time.sleep(wait)
-        request = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-                "Referer": "https://m.stock.naver.com/",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.load(response)
-        except Exception as exc:
-            raise RuntimeError(f"Naver US request failed: {url}: {exc}") from exc
-        finally:
-            self._last_request = time.monotonic()
+        for attempt in range(3):
+            wait = self.min_interval - (time.monotonic() - self._last_request)
+            if wait > 0:
+                time.sleep(wait)
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                    "Referer": "https://m.stock.naver.com/",
+                },
+            )
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                    return json.load(response)
+            except (OSError, ValueError) as exc:
+                if attempt == 2:
+                    raise RuntimeError(
+                        f"Naver US request failed after retries: {type(exc).__name__}"
+                    ) from exc
+                time.sleep(0.5 * (2 ** attempt))
+            finally:
+                self._last_request = time.monotonic()
+        raise AssertionError("unreachable")
 
     def market_records(self, exchange: str, minimum_market_cap: float = 1_000_000_000.0, max_pages: int = 25) -> list[dict[str, Any]]:
         records: list[dict[str, Any]] = []
+        seen_pages: set[tuple[str, ...]] = set()
         page = 1
         while page <= max_pages:
             url = f"{self.MARKET_VALUE_URL.format(exchange=exchange)}?page={page}&pageSize=100"
@@ -135,21 +141,24 @@ class NaverUSUniverseProvider:
             stocks = payload.get("stocks", [])
             if not isinstance(stocks, list) or not stocks:
                 break
+            page_codes = tuple(str(item.get("symbolCode", "")) for item in stocks)
+            if page_codes in seen_pages:
+                raise RuntimeError(f"Naver US pagination repeated for {exchange}")
+            seen_pages.add(page_codes)
             records.extend(stocks)
             total = int(payload.get("totalCount") or 0)
             last_cap = _number(stocks[-1], "marketValueRaw")
             if (last_cap > 0 and last_cap < minimum_market_cap) or (page * 100 >= total):
                 break
             page += 1
-        return records
+        unique = {str(item.get("symbolCode")): item for item in records if item.get("symbolCode")}
+        if not unique:
+            raise RuntimeError(f"Naver US returned an empty universe for {exchange}")
+        return list(unique.values())
 
     def financially_healthy(self, reuters_code: str) -> bool:
         url = self.FINANCE_ANNUAL_URL.format(reuters_code=reuters_code)
-        try:
-            payload = self._get_json(url)
-            return us_financial_health_ok(payload)
-        except Exception:
-            return False
+        return us_financial_health_ok(self._get_json(url))
 
 
 def refresh_us_symbols_file(
@@ -162,8 +171,12 @@ def refresh_us_symbols_file(
 ) -> dict[str, int]:
     provider = provider or NaverUSUniverseProvider()
     target = Path(path)
+    existing = load_symbols(target) if target.exists() else []
+    existing_by_code = {symbol.code: symbol for symbol in existing}
     selected: list[Symbol] = []
-    health_cache: dict[str, bool] = {}
+    selected_codes: set[str] = set()
+    health_cache: dict[str, bool | None] = {}
+    financial_errors = 0
 
     for exchange in ("NASDAQ", "NYSE"):
         raw_records = provider.market_records(exchange, minimum_market_cap=minimum_market_cap_usd)
@@ -187,13 +200,27 @@ def refresh_us_symbols_file(
             name = str(item.get("stockNameEng", "") or item.get("stockName", "")).strip()
 
             if reuters_code not in health_cache:
-                health_cache[reuters_code] = provider.financially_healthy(reuters_code)
+                try:
+                    health_cache[reuters_code] = provider.financially_healthy(reuters_code)
+                except RuntimeError:
+                    health_cache[reuters_code] = None
+                    financial_errors += 1
 
-            if health_cache[reuters_code]:
-                selected.append(Symbol(reuters_code, name, exchange, "COMMON"))
+            health = health_cache[reuters_code]
+            preserved = existing_by_code.get(reuters_code) if health is None else None
+            if health is True or (preserved is not None and preserved.market == exchange):
+                symbol = preserved or Symbol(reuters_code, name, exchange, "COMMON")
+                if symbol.code in selected_codes:
+                    continue
+                selected.append(symbol)
+                selected_codes.add(symbol.code)
                 added += 1
                 if added >= limit_per_exchange:
                     break
+        if added == 0:
+            raise RuntimeError(
+                f"Naver US returned no eligible {exchange} symbols; existing universe preserved"
+            )
 
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix(target.suffix + ".tmp")
@@ -209,5 +236,6 @@ def refresh_us_symbols_file(
         "NYSE": sum(s.market == "NYSE" for s in selected),
         "total": len(selected),
         "financial_checks": len(health_cache),
+        "financial_errors": financial_errors,
     }
     return counts

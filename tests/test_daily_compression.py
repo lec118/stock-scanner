@@ -90,6 +90,16 @@ class DailyCompressionTests(unittest.TestCase):
         self.assertAlmostEqual(112.27, result.evidence["max_extension_price"], places=2)
         self.assertLessEqual(result.chase_limit, result.evidence["max_extension_price"])
 
+    def test_invalid_extension_configuration_fails_closed(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        for invalid in (-0.01, float("nan"), 0.21):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(evaluate(
+                    SYMBOL, rows, {"enabled": True, "maximum_extension_pct": invalid},
+                    session,
+                ))
+
     def test_no_dry_up_or_broken_support_is_rejected(self):
         rows = example_bars()
         session = rows[-1].timestamp.date() + timedelta(days=1)

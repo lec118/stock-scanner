@@ -25,9 +25,18 @@ systemd_quote() {
   printf '"%s"' "$value"
 }
 
-project_root_q="$(systemd_quote "$project_root")"
-python_bin_q="$(systemd_quote "$python_bin")"
 pythonpath_q="$(systemd_quote "PYTHONPATH=$project_root/src")"
+
+# WorkingDirectory= does not accept shell-style quoting: systemd treats the
+# quote as part of the path and then rejects it as non-absolute. This project
+# is installed below /root without whitespace, so write path directives
+# literally and fail closed if a future install location needs escaping.
+if [[ "$project_root" =~ [[:space:]\\\"] ]] || [[ "$python_bin" =~ [[:space:]\\\"] ]]; then
+  echo "ERROR: project path contains characters unsupported by this unit writer" >&2
+  exit 2
+fi
+project_root_unit="${project_root//%/%%}"
+python_bin_unit="${python_bin//%/%%}"
 
 if [[ ! -x "$python_bin" ]]; then
   python3 -m venv "$project_root/.venv"
@@ -43,7 +52,7 @@ refresh_timer="$(mktemp)"
 trap 'rm -f "$unit_file" "$refresh_unit" "$refresh_timer"' EXIT
 cat >"$unit_file" <<EOF
 [Unit]
-Description=KRX stock recommendation scanner
+Description=KRX and US stock recommendation scanner
 After=network-online.target
 Wants=network-online.target
 
@@ -51,9 +60,10 @@ Wants=network-online.target
 Type=simple
 User=$service_user
 Group=$service_group
-WorkingDirectory=$project_root_q
+WorkingDirectory=$project_root_unit
+EnvironmentFile=-/etc/environment
 Environment=$pythonpath_q
-ExecStart=$python_bin_q -m stock_scanner.cli run --market=all
+ExecStart=$python_bin_unit -m stock_scanner.cli run --market=all
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
@@ -76,9 +86,9 @@ After=network-online.target
 Type=oneshot
 User=$service_user
 Group=$service_group
-WorkingDirectory=$project_root_q
+WorkingDirectory=$project_root_unit
 Environment=$pythonpath_q
-ExecStart=$python_bin_q -m stock_scanner.cli refresh-universe --market=all
+ExecStart=$python_bin_unit -m stock_scanner.cli refresh-universe --market=all
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
@@ -87,7 +97,7 @@ EOF
 
 cat >"$refresh_timer" <<EOF
 [Unit]
-Description=Refresh scanner universe after KRX close
+Description=Refresh KRX and US scanner universes
 
 [Timer]
 OnCalendar=Mon..Fri *-*-* 16:40:00 Asia/Seoul

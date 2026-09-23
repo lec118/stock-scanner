@@ -16,6 +16,7 @@ __pycache__/
 # Runtime databases & state
 state/*
 !state/.gitkeep
+scratch/
 
 # Logs
 logs/*

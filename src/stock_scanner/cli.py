@@ -3,6 +3,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,6 +27,7 @@ from stock_scanner.signals import render_summary, render_telegram
 from stock_scanner.storage import Store
 from stock_scanner.telegram import TelegramSender
 from stock_scanner.universe import NaverUniverseProvider, load_symbols, refresh_symbols_file
+from stock_scanner.universe_us import NaverUSUniverseProvider, refresh_us_symbols_file
 
 KST = timezone(timedelta(hours=9), name="KST")
 
@@ -52,9 +59,6 @@ def command_probe(args: argparse.Namespace, root: Path, settings: dict) -> int:
     reports = provider_from(settings).probe(symbol, datetime.now(KST).date())
     print(json.dumps([asdict(report) for report in reports], ensure_ascii=False, indent=2))
     return 0
-
-
-from stock_scanner.universe_us import NaverUSUniverseProvider, refresh_us_symbols_file
 
 
 def us_provider_from(settings: dict) -> USDailyProvider:
@@ -92,6 +96,10 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
         sender = TelegramSender(env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID"))
 
     def scan_once() -> bool:
+        if settings.get("ai_governor", {}).get("enabled", False):
+            from stock_scanner.ai_governor import load_current_regime_state
+            settings["_regime_state"] = load_current_regime_state(root)
+
         symbols = load_symbols(symbols_path) if symbols_path.exists() else []
         funnel = {
             "market": market_tag,
@@ -134,8 +142,17 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
 
         # Optional Heartbeat summary when no alerts fired
         if sender and telegram_config.get("heartbeat_enabled") and funnel["alerts"] == 0 and funnel["data_valid"] > 0:
-            summary_msg = render_summary(market_tag, funnel["universe"], funnel["data_valid"], funnel["evaluations"])
-            sender.send(summary_msg)
+            heartbeat_id = f"HEARTBEAT:{market_tag}:{today.isoformat()}"
+            if not store.alert_exists(heartbeat_id):
+                summary_msg = render_summary(
+                    market_tag, funnel["universe"], funnel["data_valid"], funnel["evaluations"]
+                )
+                delivery = sender.send(summary_msg)
+                store.record_alert(
+                    heartbeat_id, "sent" if delivery.ok else "failed", delivery.detail
+                )
+                if not delivery.ok:
+                    delivery_failed = True
 
         print(json.dumps(funnel, ensure_ascii=False))
         return not delivery_failed
@@ -163,6 +180,25 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
             return 0 if all_success else 1
 
         jobs: list[DailyJob] = []
+        gov_config = settings.get("ai_governor", {})
+        if gov_config.get("enabled", False):
+            from stock_scanner.ai_governor import run_governor_cycle
+
+            def run_briefing() -> bool:
+                try:
+                    run_governor_cycle(root, send_alert=True, model_name=gov_config.get("model", "gpt-4o"))
+                    return True
+                except Exception as exc:
+                    print(f"[Scheduler] AI Briefing error: {exc}")
+                    return False
+
+            jobs.append(DailyJob(
+                name="AI_BRIEFING", scan_once=run_briefing,
+                hour=int(gov_config.get("briefing_hour", 8)),
+                minute=int(gov_config.get("briefing_minute", 50)),
+                weekdays=frozenset({0, 1, 2, 3, 4}),
+            ))
+
         for market, scan_once, _ in resources:
             scanner_config = settings.get("scanner_us" if market == "us" else "scanner", {})
             hour_key = "daily_scan_hour_kst" if market == "us" else "daily_scan_hour"
@@ -240,8 +276,14 @@ def command_refresh_universe(args: argparse.Namespace, root: Path, settings: dic
         results["krx"] = counts_krx
 
     if market in ("us", "all"):
+        naver_config = settings.get("naver", {})
+        us_provider = NaverUSUniverseProvider(
+            timeout=float(naver_config.get("request_timeout_seconds", 15)),
+            min_interval=float(naver_config.get("minimum_request_interval_seconds", 0.15)),
+        )
         counts_us = refresh_us_symbols_file(
             resolve(root, settings.get("scanner_us", {}).get("symbols_file", "data/reference/symbols_us.csv")),
+            us_provider,
             minimum_market_cap_usd=float(settings.get("scanner_us", {}).get("minimum_market_cap_usd", 1_000_000_000)),
             minimum_trading_value_usd=float(settings.get("scanner_us", {}).get("minimum_daily_value_usd", 10_000_000)),
             limit_per_exchange=int(args.limit_per_market or 60),
@@ -285,6 +327,16 @@ def command_status(root: Path, settings: dict) -> int:
     return 0
 
 
+def command_ai_briefing(args: argparse.Namespace, root: Path, settings: dict) -> int:
+    from stock_scanner.ai_governor import run_governor_cycle
+
+    model = getattr(args, "model", None) or settings.get("ai_governor", {}).get("model", "gpt-4o")
+    send_alert = not getattr(args, "no_telegram", False)
+    res = run_governor_cycle(root, send_alert=send_alert, model_name=model)
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
         description="KRX & US completed-daily #2/#4 recommender (no trading)"
@@ -305,6 +357,9 @@ def parser() -> argparse.ArgumentParser:
     refresh = commands.add_parser("refresh-universe", help="refresh liquid common stocks with financial health checks")
     refresh.add_argument("--market", choices=["krx", "us", "all"], default="krx", help="target market (krx, us, or all)")
     refresh.add_argument("--limit-per-market", type=int)
+    briefing = commands.add_parser("ai-briefing", help="evaluate market regime and send morning briefing")
+    briefing.add_argument("--no-telegram", action="store_true", help="do not send Telegram message")
+    briefing.add_argument("--model", default=None, help="OpenAI model override (e.g. gpt-4o, gpt-4o-mini)")
     commands.add_parser("status")
     return result
 
@@ -324,6 +379,8 @@ def main() -> None:
         code = command_import(args, root, settings)
     elif args.command == "refresh-universe":
         code = command_refresh_universe(args, root, settings)
+    elif args.command == "ai-briefing":
+        code = command_ai_briefing(args, root, settings)
     else:
         code = command_status(root, settings)
     raise SystemExit(code)

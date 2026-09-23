@@ -4,6 +4,7 @@ from datetime import date
 
 from stock_scanner.data.naver_us import NaverUSProvider
 from stock_scanner.data.provider import DataCoverage, DataUnavailable
+from stock_scanner.data.validation import DataValidationError
 from stock_scanner.data.yahoo import YahooProvider
 from stock_scanner.models import Bar, Symbol
 
@@ -18,7 +19,7 @@ class USDailyProvider:
     def daily_bars(self, symbol: Symbol, count: int = 250) -> list[Bar]:
         try:
             return self.primary.daily_bars(symbol, count)
-        except DataUnavailable:
+        except (DataUnavailable, DataValidationError):
             return self.fallback.daily_bars(symbol, count)
 
     def intraday_minutes(self, symbol: Symbol, session_date: date) -> list[Bar]:
@@ -27,5 +28,5 @@ class USDailyProvider:
     def probe(self, symbol: Symbol, session_date: date) -> list[DataCoverage]:
         try:
             return self.primary.probe(symbol, session_date)
-        except DataUnavailable:
+        except (DataUnavailable, DataValidationError):
             return self.fallback.probe(symbol, session_date)
