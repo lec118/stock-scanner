@@ -81,6 +81,9 @@ def scan_symbol(
 
     watch_config = settings.get("daily_watch", {})
     compression_config = settings.get("daily_compression", {})
+    if is_us:
+        watch_config = {**watch_config, **settings.get("daily_watch_us", {})}
+        compression_config = {**compression_config, **settings.get("daily_compression_us", {})}
     if controlled:
         watch_config = {**watch_config, "minimum_rr": max(
             float(watch_config.get("minimum_rr", 1.5)), controls["trend_min_rr"],

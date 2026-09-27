@@ -157,6 +157,10 @@ def evaluate(
 
         signal_activity_ratio = _activity(signal) / pullback_activity
         ema9_extension_atr = (signal.close - float(e9[-1])) / atr_value
+        allow_breakout = bool(config.get("allow_impulse_breakout", False))
+        if not allow_breakout and signal.high > impulse.high:
+            continue
+
         if not (
             signal.close > signal.open
             and signal.close > rows[-2].close
@@ -165,14 +169,22 @@ def evaluate(
             and _close_location(signal) >= float(config.get("minimum_signal_close_location", 0.35))
             and signal_activity_ratio >= float(config.get("minimum_signal_value_ratio", 1.0))
             and ema9_extension_atr <= float(config.get("maximum_ema9_extension_atr", 0.75))
-            and signal.high <= impulse.high
         ):
             continue
 
         stop = pullback_low - float(config.get("stop_atr_buffer", 0.15)) * atr_value
         if stop <= 0 or stop >= signal.close:
             continue
-        resistance = impulse.high
+        if allow_breakout and signal.high > impulse.high:
+            from stock_scanner.strategies.common import nearest_resistance as _nr
+            res_val = _nr(rows[:-1], signal.close, lookback=60)
+            if res_val is None or res_val <= signal.close:
+                risk = signal.close - stop
+                resistance = signal.close + (risk * 2.0)
+            else:
+                resistance = res_val
+        else:
+            resistance = impulse.high
         rr = reward_risk(signal.close, stop, resistance)
         minimum_rr = float(config.get("minimum_rr", 1.50))
         stop_distance = (signal.close - stop) / signal.close

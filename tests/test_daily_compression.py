@@ -145,6 +145,18 @@ class DailyCompressionTests(unittest.TestCase):
         self.assertEqual("ABOVE_CHASE_LIMIT", results[0].evidence["opening_gap_status"])
         self.assertIn("추격 금지", render_telegram(results[0]))
 
+    def test_sma20_reset_supported_when_enabled(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        res = evaluate(
+            SYMBOL, rows,
+            {"enabled": True, "allow_sma20_reset": True, "max_ma_gap_pct": 0.05},
+            session,
+        )
+        self.assertIsNotNone(res)
+        self.assertIn("reset_reference_line", res.evidence)
+
 
 if __name__ == "__main__":
     unittest.main()
+

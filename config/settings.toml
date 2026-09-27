@@ -37,7 +37,7 @@ maximum_pullback_range_ratio = 0.75
 sma20_support_buffer_atr = 0.25
 minimum_signal_close_location = 0.35
 minimum_signal_value_ratio = 1.00
-maximum_ema9_extension_atr = 0.75
+maximum_ema9_extension_atr = 1.25
 minimum_rr = 1.50
 stop_atr_buffer = 0.15
 maximum_stop_distance_pct = 0.08
@@ -46,15 +46,24 @@ s_grade_impulse_value_ratio = 2.00
 s_grade_contraction_ratio = 0.40
 s_grade_minimum_rr = 2.00
 
+[daily_watch_us]
+maximum_ema9_extension_atr = 2.50
+minimum_impulse_pct = 0.04
+maximum_pullback_pct = 0.15
+maximum_stop_distance_pct = 0.10
+allow_impulse_breakout = true
+
+
 [daily_compression]
 enabled = true
+allow_sma20_reset = true
 minimum_compression_bars = 4
-maximum_compression_bars = 15
-minimum_reset_ema50_gap = -0.025
-maximum_reset_ema50_gap = 0.0075
+maximum_compression_bars = 18
+minimum_reset_ema50_gap = -0.035
+maximum_reset_ema50_gap = 0.025
 minimum_prior_elevation_atr = 0.75
 minimum_ema50_slope_ratio = 0.995
-maximum_high_gap_atr = 3.00
+maximum_high_gap_atr = 5.00
 support_buffer_atr = 1.00
 maximum_contraction_ratio = 0.70
 maximum_compression_range_atr = 3.50
@@ -68,10 +77,20 @@ maximum_stop_distance_pct = 0.08
 minimum_visible_rr = 1.20
 maximum_chase_atr = 0.50
 maximum_chase_pct = 0.03
-maximum_extension_pct = 0.03
+maximum_extension_pct = 0.035
+max_ma_gap_pct = 0.040
 s_grade_signal_value_ratio = 2.00
 s_grade_contraction_ratio = 0.45
 s_grade_maximum_stop_distance_pct = 0.05
+
+[daily_compression_us]
+maximum_extension_pct = 0.080
+maximum_ema9_extension_atr = 2.50
+maximum_signal_range_atr = 2.50
+maximum_stop_distance_pct = 0.10
+maximum_reset_ema50_gap = 0.040
+
+
 
 [strategy2]
 enabled = false

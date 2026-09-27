@@ -71,28 +71,43 @@ def evaluate(
     max_bars = int(config.get("maximum_compression_bars", 15))
     if not 3 <= min_bars <= max_bars <= 20:
         return None
-    candidates: list[tuple[float, int]] = []
+
+    max_ma_gap = config.get("max_ma_gap_pct")
+    if max_ma_gap is not None:
+        ma_gap = abs(float(ema9[-1]) - float(sma20[-1])) / float(sma20[-1])
+        if ma_gap > float(max_ma_gap):
+            return None
+
+    min_reset_gap = float(config.get("minimum_reset_ema50_gap", -0.025))
+    max_reset_gap = float(config.get("maximum_reset_ema50_gap", 0.0075))
+    allow_sma20 = bool(config.get("allow_sma20_reset", False))
+
+    candidates: list[tuple[float, int, str]] = []
     for index in range(len(rows) - max_bars - 1, len(rows) - min_bars):
-        reference = ema50[index]
-        if reference is None:
-            continue
-        gap = rows[index].low / float(reference) - 1
-        prior = rows[index - 6:index]
-        elevated = (
-            sum(row.close > float(ema50[index - 6 + offset])
-                for offset, row in enumerate(prior)
-                if ema50[index - 6 + offset] is not None) >= 2
-            and max(row.high for row in prior) >= float(reference) +
-            float(config.get("minimum_prior_elevation_atr", 0.75)) * volatility
-        )
-        if (float(config.get("minimum_reset_ema50_gap", -0.025)) <= gap <=
-                float(config.get("maximum_reset_ema50_gap", 0.0075)) and elevated):
-            candidates.append((gap, index))
+        ref_targets = [("ema50", ema50[index])]
+        if allow_sma20 and sma20[index] is not None:
+            ref_targets.append(("sma20", sma20[index]))
+
+        for ref_name, reference in ref_targets:
+            if reference is None:
+                continue
+            gap = rows[index].low / float(reference) - 1
+            prior = rows[index - 6:index]
+            ref_series = ema50 if ref_name == "ema50" else sma20
+            elevated = (
+                sum(row.close > float(ref_series[index - 6 + offset])
+                    for offset, row in enumerate(prior)
+                    if ref_series[index - 6 + offset] is not None) >= 2
+                and max(row.high for row in prior) >= float(reference) +
+                float(config.get("minimum_prior_elevation_atr", 0.75)) * volatility
+            )
+            if min_reset_gap <= gap <= max_reset_gap and elevated:
+                candidates.append((gap, index, ref_name))
     if not candidates:
         return None
 
-    # A deeper EMA50 test is the structural reset, not mere MA proximity.
-    _, reset_index = min(candidates)
+    # A deeper test is the structural reset, not mere MA proximity.
+    _, reset_index, ref_name = min(candidates, key=lambda c: c[0])
     base = rows[reset_index:-1]
     base_values = [activity_value(row) for row in base]
     if min(base_values) <= 0:
@@ -129,12 +144,13 @@ def evaluate(
         and contraction <= float(config.get("s_grade_contraction_ratio", 0.45))
         and stop_distance <= float(config.get("s_grade_maximum_stop_distance_pct", 0.05))
     )
+    ref_label = "SMA20" if ref_name == "sma20" else "EMA50"
     return Evaluation(
-        symbol=symbol, strategy="#4 일봉 EMA50 재점화", stage=STAGE,
+        symbol=symbol, strategy=f"#4 일봉 {ref_label} 재점화", stage=STAGE,
         grade="S" if strong else "A", signal_time=signal.timestamp,
         trigger=signal.close, chase_limit=chase_limit, invalidation=stop,
         nearest_resistance=resistance, rr=rr,
-        reasons=["선행 상승 후 EMA50 부근 재시험", "거래량 수축을 동반한 지지", "확정 일봉 재점화"],
+        reasons=[f"선행 상승 후 {ref_label} 부근 재시험", "거래량 수축을 동반한 지지", "확정 일봉 재점화"],
         evidence={
             "daily_basis_date": signal.timestamp.date().isoformat(),
             "daily_close": signal.close,
@@ -142,6 +158,7 @@ def evaluate(
             "atr14": volatility,
             "reset_date": rows[reset_index].timestamp.date().isoformat(),
             "reset_low": rows[reset_index].low,
+            "reset_reference_line": ref_label,
             "reset_ema50": ema50[reset_index],
             "prior_high": prior_high,
             "maximum_extension_pct": maximum_extension_pct * 100,

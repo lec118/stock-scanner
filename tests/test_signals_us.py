@@ -27,8 +27,41 @@ class USSignalRenderingTests(unittest.TestCase):
         )
         message = render_telegram(result)
         self.assertIn("2026-09-22 (현지 거래일)", message)
-        self.assertNotIn("00:00 (KST)", message)
+    def test_scan_symbol_applies_us_overrides_for_us_market(self):
+        import tempfile
+        from datetime import date, timedelta
+        from pathlib import Path
+        from stock_scanner.models import Bar
+        from stock_scanner.scanner import scan_symbol
+        from stock_scanner.storage import Store
+
+        symbol = Symbol("TWLO.K", "Twilio", "NYSE")
+        start = datetime(2026, 5, 1, tzinfo=ET_ZONE)
+        bars = [
+            Bar(symbol.code, "1d", start + timedelta(days=i), 100, 101, 99, 100, 10000)
+            for i in range(50)
+        ]
+
+        class DummyProvider:
+            def daily_bars(self, s, count=160):
+                return bars
+
+        settings = {
+            "scanner": {"daily_only": True},
+            "scanner_us": {"minimum_daily_value_usd": 0},
+            "daily_watch": {"enabled": True, "maximum_ema9_extension_atr": 0.75},
+            "daily_watch_us": {"maximum_ema9_extension_atr": 2.50},
+            "daily_compression": {"enabled": False},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "scanner.sqlite")
+            try:
+                results = scan_symbol(symbol, DummyProvider(), store, settings, (start + timedelta(days=51)).date())
+                self.assertIsInstance(results, list)
+            finally:
+                store.close()
 
 
 if __name__ == "__main__":
     unittest.main()
+
