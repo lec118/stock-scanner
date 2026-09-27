@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
 from stock_scanner.models import Bar, Symbol
-from stock_scanner.strategies.daily_watch import evaluate
+from stock_scanner.strategies.daily_watch import _visible_resistance, evaluate
 
 
 KST = timezone(timedelta(hours=9))
@@ -84,6 +84,25 @@ def config() -> dict:
 
 
 class DailyWatchTests(unittest.TestCase):
+    def test_open_air_breakout_has_no_fabricated_rr_target(self):
+        bars = justem_like_bars()
+        signal = replace(bars[-1], high=20_000, close=19_000)
+        self.assertIsNone(_visible_resistance(bars[:-1], signal, bars[-6], True))
+        self.assertEqual(bars[-6].high, _visible_resistance(bars[:-1], signal, bars[-6], False))
+
+    def test_breakout_resistance_must_be_above_signal_high(self):
+        bars = justem_like_bars()
+        signal = replace(bars[-1], high=15_500, close=15_200)
+        impulse = replace(bars[-6], high=15_000)
+        resistance = _visible_resistance(bars[:-1], signal, impulse, True)
+        self.assertTrue(resistance is None or resistance > signal.high)
+
+    def test_intraday_wick_without_close_break_is_still_impulse_resistance(self):
+        bars = justem_like_bars()
+        impulse = replace(bars[-6], high=15_000)
+        signal = replace(bars[-1], high=15_500, close=14_900)
+        self.assertEqual(impulse.high, _visible_resistance(bars[:-1], signal, impulse, True))
+
     def test_justem_daily_first_pullback_is_selected(self):
         result = evaluate(
             Symbol("417840", "저스템", "KOSDAQ"),

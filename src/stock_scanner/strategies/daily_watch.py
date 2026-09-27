@@ -10,6 +10,7 @@ from stock_scanner.strategies.common import (
     activity_value as _activity,
     bullish_body_share as _body_share,
     close_location as _close_location,
+    nearest_resistance,
     reward_risk,
 )
 
@@ -51,6 +52,15 @@ def _pullback_holds_support(
         if rows[index].low < float(average) - buffer_atr * float(volatility):
             return False
     return True
+
+
+def _visible_resistance(
+    history: Sequence[Bar], signal: Bar, impulse: Bar, allow_breakout: bool,
+) -> float | None:
+    """Return only a price level actually visible before the signal bar."""
+    if allow_breakout and signal.close > impulse.high:
+        return nearest_resistance(history, signal.high, lookback=60)
+    return impulse.high
 
 
 def evaluate(
@@ -175,33 +185,26 @@ def evaluate(
         stop = pullback_low - float(config.get("stop_atr_buffer", 0.15)) * atr_value
         if stop <= 0 or stop >= signal.close:
             continue
-        if allow_breakout and signal.high > impulse.high:
-            from stock_scanner.strategies.common import nearest_resistance as _nr
-            res_val = _nr(rows[:-1], signal.close, lookback=60)
-            if res_val is None or res_val <= signal.close:
-                risk = signal.close - stop
-                resistance = signal.close + (risk * 2.0)
-            else:
-                resistance = res_val
-        else:
-            resistance = impulse.high
+        # An open-air breakout has no observed overhead resistance; never
+        # manufacture a 2R target and report it as chart structure.
+        resistance = _visible_resistance(rows[:-1], signal, impulse, allow_breakout)
         rr = reward_risk(signal.close, stop, resistance)
         minimum_rr = float(config.get("minimum_rr", 1.50))
         stop_distance = (signal.close - stop) / signal.close
         if (
-            rr is None or rr < minimum_rr
+            (rr is not None and rr < minimum_rr)
             or stop_distance > float(config.get("maximum_stop_distance_pct", 0.08))
         ):
             continue
 
-        rr_ceiling = (resistance + minimum_rr * stop) / (1 + minimum_rr)
-        chase_limit = min(
-            rr_ceiling,
-            signal.close + float(config.get("maximum_chase_atr", 0.50)) * atr_value,
-        )
+        chase_limit = signal.close + float(config.get("maximum_chase_atr", 0.50)) * atr_value
+        if resistance is not None:
+            rr_ceiling = (resistance + minimum_rr * stop) / (1 + minimum_rr)
+            chase_limit = min(chase_limit, rr_ceiling)
         strong = (
             impulse_volume_ratio >= float(config.get("s_grade_impulse_value_ratio", 2.0))
             and contraction_ratio <= float(config.get("s_grade_contraction_ratio", 0.40))
+            and rr is not None
             and rr >= float(config.get("s_grade_minimum_rr", 2.0))
         )
         matched = {
@@ -267,6 +270,7 @@ def evaluate(
             "contraction_ratio": matched["contraction_ratio"],
             "range_ratio": matched["range_ratio"],
             "signal_value_ratio": matched["signal_activity_ratio"],
+            "resistance_status": "OPEN_AIR" if matched["resistance"] is None else "OBSERVED",
             "ema9_extension_atr": matched["ema9_extension_atr"],
             "stop_distance_pct": (signal.close - matched["stop"]) / signal.close * 100,
             "value_quality": "daily_close_x_volume_estimate",

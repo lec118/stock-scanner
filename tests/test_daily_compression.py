@@ -155,6 +155,8 @@ class DailyCompressionTests(unittest.TestCase):
         )
         self.assertIsNotNone(res)
         self.assertIn("reset_reference_line", res.evidence)
+        self.assertIn(res.evidence["reset_reference_line"], render_telegram(res))
+        self.assertIsNotNone(res.evidence["reset_reference"])
 
 
 if __name__ == "__main__":

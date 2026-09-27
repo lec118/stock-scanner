@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 from datetime import timedelta, timezone
+from urllib.parse import quote
 
 from stock_scanner.models import Evaluation, Symbol
 
@@ -14,9 +15,9 @@ def stock_url(symbol: Symbol) -> str:
         if clean.endswith((".O", ".N", ".A")):
             clean = clean.rsplit(".", 1)[0]
         clean = clean.replace(".", "-")
-        return f"https://finance.yahoo.com/quote/{clean}"
+        return f"https://finance.yahoo.com/quote/{quote(clean, safe='')}"
     clean = symbol.code
-    return f"https://finance.naver.com/item/main.naver?code={clean}"
+    return f"https://finance.naver.com/item/main.naver?code={quote(clean, safe='')}"
 
 
 def _number(value: object, digits: int = 2, prefix: str = "") -> str:
@@ -54,7 +55,8 @@ def render_telegram(result: Evaluation) -> str:
     if result.stage == "DAILY_WATCH":
         title, icon = "일봉 주도봉 눌림", "📅"
     elif result.stage == "DAILY_COMPRESSION_WATCH":
-        title, icon = "일봉 EMA50 재점화", "📈"
+        reset_line = result.evidence.get("reset_reference_line", "EMA50")
+        title, icon = f"일봉 {reset_line} 재점화", "📈"
     elif result.stage == "CANDIDATE":
         title, icon = "후보 감시", "👀"
     else:
@@ -69,7 +71,7 @@ def render_telegram(result: Evaluation) -> str:
     regime_badge = f" · 장세: <code>{regime} {'🟢' if regime == 'BULL' else '🟡' if regime == 'CHOP' else '🔴'}</code>" if regime else ""
     lines = [
         f"{icon} <b>[{market_badge} · {html.escape(result.strategy)} · {title}]</b>",
-        f'<a href="{stock_url(symbol)}"><b>{html.escape(symbol.name)} ({clean_code})</b></a>',
+        f'<a href="{html.escape(stock_url(symbol), quote=True)}"><b>{html.escape(symbol.name)} ({html.escape(clean_code)})</b></a>',
         f"• 시장: <code>{html.escape(symbol.market)}</code> · 등급: <code>{html.escape(result.grade or '-')}</code>{regime_badge}",
         f"• 기준: <code>{signal_label}</code>",
     ]
@@ -85,6 +87,8 @@ def render_telegram(result: Evaluation) -> str:
             "※ 완성된 전일 일봉 기반 추천이며 자동 주문은 실행하지 않습니다.",
         ])
     elif result.stage == "DAILY_COMPRESSION_WATCH":
+        reset_line = html.escape(str(evidence.get("reset_reference_line", "EMA50")))
+        reset_reference = evidence.get("reset_reference", evidence.get("reset_ema50"))
         opening_status = {
             "UNVERIFIED": "당일 시가 미확인 · 현재가 추격 여부 직접 확인",
             "WITHIN_LIMIT_AT_OPEN": "시가는 추격 상한 이내 · 현재가 재확인 필요",
@@ -93,7 +97,7 @@ def render_telegram(result: Evaluation) -> str:
         }.get(evidence.get("opening_gap_status"), "당일 가격 미검증")
         lines.extend([
             f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가 <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code>",
-            f"• EMA50 재시험: <code>{html.escape(str(evidence.get('reset_date', '-')))}</code> · 저가 <code>{_number(evidence.get('reset_low'), price_digits, curr_prefix)}</code> / EMA50 <code>{_number(evidence.get('reset_ema50'), price_digits, curr_prefix)}</code>",
+            f"• {reset_line} 재시험: <code>{html.escape(str(evidence.get('reset_date', '-')))}</code> · 저가 <code>{_number(evidence.get('reset_low'), price_digits, curr_prefix)}</code> / {reset_line} <code>{_number(reset_reference, price_digits, curr_prefix)}</code>",
             f"• 압축: <code>{int(evidence.get('compression_bars', 0))}거래일</code> · 최근 고가 <code>{_number(evidence.get('compression_high'), price_digits, curr_prefix)}</code> · 거래대금 수축 <code>{_number(evidence.get('contraction_ratio'))}배</code>",
             f"• 재점화 거래대금: <code>{_number(evidence.get('signal_value_ratio'))}배</code> · 구조 무효화 거리 <code>{_number(evidence.get('stop_distance_pct'))}%</code>",
             f"• 다음 날 시가: <code>{_number(evidence.get('opening_price'), price_digits, curr_prefix)}</code> · {html.escape(opening_status)}",
@@ -115,4 +119,6 @@ def render_telegram(result: Evaluation) -> str:
         f"• 무효화: <code>{_number(result.invalidation, price_digits, curr_prefix)}</code> · 저항/RR: <code>{_number(result.nearest_resistance, price_digits, curr_prefix)} / {_number(result.rr)}</code>",
         f"• 데이터: <code>{html.escape(str(evidence.get('value_quality', 'unknown')))}</code>",
     ])
+    if evidence.get("resistance_status") == "OPEN_AIR":
+        lines.append("※ 확인된 상단 저항이 없어 예상 손익비를 산정할 수 없습니다.")
     return "\n".join(lines)

@@ -19,6 +19,15 @@ class USSignalRenderingTests(unittest.TestCase):
             stock_url(Symbol("BRK.B.N", "Berkshire", "NYSE")),
         )
 
+    def test_untrusted_ticker_cannot_inject_telegram_html(self):
+        result = Evaluation(
+            Symbol('BAD" onclick="x', "Test", "NASDAQ"), "#2", "DAILY_WATCH", "A",
+            datetime(2026, 9, 22, tzinfo=ET_ZONE), 100, 103, 95, None, None,
+        )
+        message = render_telegram(result)
+        self.assertNotIn('onclick="x', message)
+        self.assertIn("BAD%22%20onclick%3D%22x", message)
+
     def test_daily_us_alert_labels_local_trading_date_not_false_kst_time(self):
         result = Evaluation(
             Symbol("AAPL.O", "Apple", "NASDAQ"), "#2 daily", "DAILY_WATCH", "A",
@@ -27,6 +36,16 @@ class USSignalRenderingTests(unittest.TestCase):
         )
         message = render_telegram(result)
         self.assertIn("2026-09-22 (현지 거래일)", message)
+
+    def test_open_air_alert_does_not_claim_known_resistance_or_rr(self):
+        result = Evaluation(
+            Symbol("AAPL.O", "Apple", "NASDAQ"), "#2 daily", "DAILY_WATCH", "A",
+            datetime(2026, 9, 22, tzinfo=ET_ZONE), 100, 103, 95, None, None,
+            evidence={"resistance_status": "OPEN_AIR"},
+        )
+        message = render_telegram(result)
+        self.assertIn("저항/RR: <code>- / -</code>", message)
+        self.assertIn("손익비를 산정할 수 없습니다", message)
     def test_scan_symbol_applies_us_overrides_for_us_market(self):
         import tempfile
         from datetime import date, timedelta

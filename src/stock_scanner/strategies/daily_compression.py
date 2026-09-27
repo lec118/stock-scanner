@@ -159,6 +159,7 @@ def evaluate(
             "reset_date": rows[reset_index].timestamp.date().isoformat(),
             "reset_low": rows[reset_index].low,
             "reset_reference_line": ref_label,
+            "reset_reference": (sma20 if ref_name == "sma20" else ema50)[reset_index],
             "reset_ema50": ema50[reset_index],
             "prior_high": prior_high,
             "maximum_extension_pct": maximum_extension_pct * 100,

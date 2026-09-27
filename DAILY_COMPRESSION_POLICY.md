@@ -1,10 +1,12 @@
-# Daily #4 EMA50 re-ignition watch
+# Daily #4 EMA50/SMA20 re-ignition watch
 
-The recommendation-only scanner runs once after 09:05 KST. It evaluates only
-the previous completed daily candle. #2 remains the JUSTEM-style pullback;
-#4 separately looks for an elevated trend, a real EMA50-area reset, 4–15
+The recommendation-only scanner runs after 09:05 KST for KRX and 06:30 KST
+for US stocks. It evaluates only the previous completed daily candle.
+#2 remains the JUSTEM-style pullback;
+#4 separately looks for an elevated trend, a real EMA50- or SMA20-area reset, 4–18
 quiet trading sessions holding support, then a strong bullish daily reclaim
-with renewed turnover near its recent high. This reflects the live bot's
+with renewed turnover near its recent high. The reference line actually used
+for the reset is recorded and shown in the alert. This reflects the live bot's
 ZETA/RENDER-style #4 structure, but uses daily-specific thresholds. The two
 strategies use one alert per symbol/day: #4 wins
 only when it is S-grade and #2 is not; otherwise #2 wins.
