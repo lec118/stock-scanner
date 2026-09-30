@@ -23,7 +23,7 @@ maximum_debt_ratio = 300
 [daily_watch]
 enabled = true
 trend_slope_bars = 5
-minimum_pullback_bars = 2
+minimum_pullback_bars = 1
 maximum_pullback_bars = 6
 breakout_lookback_bars = 10
 volume_lookback_bars = 20
@@ -47,6 +47,7 @@ s_grade_contraction_ratio = 0.40
 s_grade_minimum_rr = 2.00
 
 [daily_watch_us]
+minimum_pullback_bars = 1
 maximum_ema9_extension_atr = 2.50
 minimum_impulse_pct = 0.04
 maximum_pullback_pct = 0.15
@@ -67,10 +68,10 @@ maximum_high_gap_atr = 5.00
 support_buffer_atr = 1.00
 maximum_contraction_ratio = 0.70
 maximum_compression_range_atr = 3.50
-minimum_signal_value_ratio = 1.80
-minimum_signal_body_share = 0.55
-minimum_signal_close_location = 0.80
-maximum_signal_range_atr = 1.90
+minimum_signal_value_ratio = 1.50
+minimum_signal_body_share = 0.45
+minimum_signal_close_location = 0.50
+maximum_signal_range_atr = 2.50
 maximum_ema9_extension_atr = 1.50
 stop_buffer_atr = 0.10
 maximum_stop_distance_pct = 0.08
@@ -79,16 +80,24 @@ maximum_chase_atr = 0.50
 maximum_chase_pct = 0.03
 maximum_extension_pct = 0.035
 max_ma_gap_pct = 0.040
+max_candle_sma20_gap_pct = 0.100
+min_consec_bull_bars = 0
+min_signal_change_pct = 0.020
+max_signal_change_pct = 0.120
+max_vol_dry_ratio = 0.75
 s_grade_signal_value_ratio = 2.00
 s_grade_contraction_ratio = 0.45
 s_grade_maximum_stop_distance_pct = 0.05
 
 [daily_compression_us]
+minimum_signal_value_ratio = 1.45
 maximum_extension_pct = 0.080
 maximum_ema9_extension_atr = 2.50
 maximum_signal_range_atr = 2.50
 maximum_stop_distance_pct = 0.10
 maximum_reset_ema50_gap = 0.040
+max_candle_sma20_gap_pct = 0.120
+max_signal_change_pct = 0.140
 
 
 

@@ -20,6 +20,19 @@ from stock_scanner.strategies.common import (
 STAGE = "DAILY_COMPRESSION_WATCH"
 
 
+def _optional_fraction(config: dict[str, Any], key: str) -> float | None:
+    """Return a configured fraction, rejecting malformed or non-finite limits."""
+    value = config.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid {key}")
+    result = float(value)
+    if not math.isfinite(result) or not 0 <= result <= 1:
+        raise ValueError(f"Invalid {key}")
+    return result
+
+
 def evaluate(
     symbol: Symbol, daily: Sequence[Bar], config: dict[str, Any], session_date: date,
 ) -> Evaluation | None:
@@ -28,6 +41,21 @@ def evaluate(
         return None
     rows = [row for row in daily if row.is_complete and row.timestamp.date() < session_date]
     if len(rows) < 80:
+        return None
+
+    try:
+        max_candle_gap = _optional_fraction(config, "max_candle_sma20_gap_pct")
+        min_signal_change = _optional_fraction(config, "min_signal_change_pct")
+        max_signal_change = _optional_fraction(config, "max_signal_change_pct")
+        max_vol_dry = _optional_fraction(config, "max_vol_dry_ratio")
+        min_consec_bull = config.get("min_consec_bull_bars", 0)
+        if type(min_consec_bull) is not int:
+            return None
+        if (min_consec_bull < 0 or min_consec_bull > len(rows)
+                or (min_signal_change is not None and max_signal_change is not None
+                    and min_signal_change > max_signal_change)):
+            return None
+    except (TypeError, ValueError, OverflowError):
         return None
 
     closes = [row.close for row in rows]
@@ -78,6 +106,29 @@ def evaluate(
         if ma_gap > float(max_ma_gap):
             return None
 
+    # Daily analogue of the bot's moving-average extension guard.
+    candle_sma20_gap = (signal.close - float(sma20[-1])) / float(sma20[-1])
+    if max_candle_gap is not None and candle_sma20_gap > max_candle_gap:
+        return None
+
+    # Daily EMA9 >= SMA20 alignment, if enabled by the market configuration.
+    consec_bull_bars = 0
+    for i in range(len(rows) - 1, -1, -1):
+        if ema9[i] is not None and sma20[i] is not None and float(ema9[i]) >= float(sma20[i]):
+            consec_bull_bars += 1
+        else:
+            break
+    if consec_bull_bars < min_consec_bull:
+        return None
+
+    # Filter both exhaustion gaps and signals with insufficient daily movement.
+    prev_close = rows[-2].close if len(rows) >= 2 else signal.open
+    signal_change_pct = (signal.close - prev_close) / prev_close if prev_close > 0 else 0.0
+    if min_signal_change is not None and signal_change_pct < min_signal_change:
+        return None
+    if max_signal_change is not None and signal_change_pct > max_signal_change:
+        return None
+
     min_reset_gap = float(config.get("minimum_reset_ema50_gap", -0.025))
     max_reset_gap = float(config.get("maximum_reset_ema50_gap", 0.0075))
     allow_sma20 = bool(config.get("allow_sma20_reset", False))
@@ -115,7 +166,20 @@ def evaluate(
     base_high = max(row.high for row in base)
     base_low = min(row.low for row in base)
     base_range_atr = (base_high - base_low) / volatility
-    contraction = median(base_values[-3:]) / signal_value
+    base_recent_value = median(base_values[-3:])
+    contraction = base_recent_value / signal_value
+
+    # Compare base turnover against the observed pre-reset impulse peak.
+    dry_down_ratio = None
+    prior_peak_values = [activity_value(row) for row in rows[max(0, reset_index - 6):reset_index + 1]]
+    peak_prior = max(prior_peak_values, default=0.0)
+    if peak_prior > 0:
+        dry_down_ratio = base_recent_value / peak_prior
+    if max_vol_dry is not None and (
+        dry_down_ratio is None or dry_down_ratio > max_vol_dry
+    ):
+        return None
+
     if not (
         base_range_atr <= float(config.get("maximum_compression_range_atr", 3.5))
         and contraction <= float(config.get("maximum_contraction_ratio", 0.70))
@@ -172,6 +236,10 @@ def evaluate(
             "contraction_ratio": contraction,
             "signal_value_ratio": volume_ratio,
             "stop_distance_pct": stop_distance * 100,
+            "candle_sma20_gap_pct": round(candle_sma20_gap * 100, 2),
+            "signal_change_pct": round(signal_change_pct * 100, 2),
+            "consec_bull_bars": consec_bull_bars,
+            "vol_dry_ratio": round(dry_down_ratio, 3) if dry_down_ratio is not None else None,
             "value_quality": (signal.value_quality if signal.activity_value is not None
                               else "daily_close_x_volume_estimate"),
         },

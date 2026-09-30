@@ -158,6 +158,67 @@ class DailyCompressionTests(unittest.TestCase):
         self.assertIn(res.evidence["reset_reference_line"], render_telegram(res))
         self.assertIsNotNone(res.evidence["reset_reference"])
 
+    def test_candle_sma20_gap_overextended_is_rejected(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        # Gap is ~7.41%. Should fail with tight 5% cap, pass with 8.5% cap
+        rejected = evaluate(SYMBOL, rows, {"enabled": True, "max_candle_sma20_gap_pct": 0.05}, session)
+        self.assertIsNone(rejected)
+        accepted = evaluate(SYMBOL, rows, {"enabled": True, "max_candle_sma20_gap_pct": 0.085}, session)
+        self.assertIsNotNone(accepted)
+        self.assertIn("candle_sma20_gap_pct", accepted.evidence)
+
+    def test_consecutive_bullish_alignment_filter(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        # 3 bars required passes on healthy trend
+        res = evaluate(SYMBOL, rows, {"enabled": True, "min_consec_bull_bars": 3}, session)
+        self.assertIsNotNone(res)
+        self.assertGreaterEqual(res.evidence["consec_bull_bars"], 3)
+        # 100 bars required fails closed
+        failed = evaluate(SYMBOL, rows, {"enabled": True, "min_consec_bull_bars": 100}, session)
+        self.assertIsNone(failed)
+
+    def test_signal_change_sweet_spot_filter(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        # Signal change is ~2.78% (108 -> 111).
+        too_small = evaluate(SYMBOL, rows, {"enabled": True, "min_signal_change_pct": 0.05}, session)
+        self.assertIsNone(too_small)
+        too_large = evaluate(SYMBOL, rows, {"enabled": True, "max_signal_change_pct": 0.02}, session)
+        self.assertIsNone(too_large)
+        sweet_spot = evaluate(SYMBOL, rows, {"enabled": True, "min_signal_change_pct": 0.02, "max_signal_change_pct": 0.05}, session)
+        self.assertIsNotNone(sweet_spot)
+        self.assertAlmostEqual(2.78, sweet_spot.evidence["signal_change_pct"], places=1)
+
+    def test_volume_dry_down_ratio_filter(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        # Peak volume is 30,000, base volume is 8,000 -> ratio is 8,000/30,000 = 0.267
+        strict_dry = evaluate(SYMBOL, rows, {"enabled": True, "max_vol_dry_ratio": 0.20}, session)
+        self.assertIsNone(strict_dry)
+        normal_dry = evaluate(SYMBOL, rows, {"enabled": True, "max_vol_dry_ratio": 0.35}, session)
+        self.assertIsNotNone(normal_dry)
+        self.assertAlmostEqual(0.267, normal_dry.evidence["vol_dry_ratio"], places=2)
+
+    def test_invalid_new_filter_settings_fail_closed(self):
+        rows = example_bars()
+        session = rows[-1].timestamp.date() + timedelta(days=1)
+        invalid_settings = (
+            {"max_candle_sma20_gap_pct": float("nan")},
+            {"min_signal_change_pct": -0.01},
+            {"max_signal_change_pct": float("inf")},
+            {"max_vol_dry_ratio": "invalid"},
+            {"max_vol_dry_ratio": True},
+            {"min_consec_bull_bars": -1},
+            {"min_consec_bull_bars": True},
+            {"min_consec_bull_bars": 0.5},
+            {"min_signal_change_pct": 0.10, "max_signal_change_pct": 0.05},
+        )
+        for limits in invalid_settings:
+            with self.subTest(limits=limits):
+                self.assertIsNone(evaluate(SYMBOL, rows, {"enabled": True, **limits}, session))
+
 
 if __name__ == "__main__":
     unittest.main()
