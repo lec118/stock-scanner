@@ -125,6 +125,8 @@ def evaluate(
             continue
         prior_low = min(row.low for row in prior)
         prior_high = max(row.high for row in prior)
+        if prior_low <= 0:
+            continue
         impulse_pct = impulse.high / prior_low - 1.0
         base_activity = median(_activity(row) for row in volume_base)
         if base_activity <= 0:

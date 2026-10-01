@@ -30,19 +30,39 @@ def _number(value: object, digits: int = 2, prefix: str = "") -> str:
         return html.escape(str(value))
 
 
-def render_summary(market: str, total_universe: int, valid_data: int, evaluations: int) -> str:
-    flag = "🇺🇸" if market.upper() in ("US", "NASDAQ", "NYSE") else "🇰🇷"
-    market_name = "미국주식(US)" if market.upper() in ("US", "NASDAQ", "NYSE") else "국내주식(KRX)"
+def render_summary(market: str, total_universe: int, valid_data: int, evaluations: int, timeframe: str = "daily") -> str:
+    is_us = market.upper() in ("US", "NASDAQ", "NYSE")
+    tf_lower = timeframe.lower()
+    if tf_lower == "weekly":
+        tf_label = "주봉 중기"
+        flag = "🌊"
+    elif tf_lower == "monthly":
+        tf_label = "월봉 장기"
+        flag = "🏛️"
+    else:
+        tf_label = "일봉 단기"
+        flag = "🇺🇸" if is_us else "🇰🇷"
+
+    label = f"{'🇺🇸 미국주식(US)' if is_us else '🇰🇷 국내주식(KRX)'} {tf_label}"
+    if valid_data == 0:
+        reason = "스캔 대상 종목이 없습니다" if total_universe == 0 else "시세 데이터 수집·검증 실패"
+        return (
+            f"⚠️ <b>[{label} 스캔 점검 필요]</b>\n"
+            f"• 유니버스: <code>0/{total_universe}개 종목 점검</code>\n"
+            f"• 상태: <b>{reason}</b>\n"
+            "• 안내: 조건 부합 종목 0건으로 판단하지 않습니다. 스캐너 로그와 데이터 공급원을 확인하세요."
+        )
     if evaluations > 0:
         status_text = f"🎯 <b>추천 종목 {evaluations}건 포착</b>"
     else:
         status_text = "💤 <b>조건 부합 종목 0건 (시장 관망)</b>"
     return (
-        f"{flag} <b>[{market_name} 스캔 브리핑]</b>\n"
+        f"{flag} <b>[{label} 스캔 브리핑]</b>\n"
         f"• 유니버스: <code>{valid_data}/{total_universe}개 종목 점검</code>\n"
         f"• 상태: {status_text}\n"
         f"• 안내: <code>엄격한 프라이스 액션 기준 미달 시 불필요한 알림은 발송하지 않습니다.</code>"
     )
+
 
 
 def render_telegram(result: Evaluation) -> str:
@@ -52,11 +72,26 @@ def render_telegram(result: Evaluation) -> str:
     price_digits = 2 if is_us else 0
     market_badge = "🇺🇸 미국주식" if is_us else "🇰🇷 국내주식"
 
-    if result.stage == "DAILY_WATCH":
-        title, icon = "일봉 주도봉 눌림", "📅"
-    elif result.stage == "DAILY_COMPRESSION_WATCH":
-        reset_line = result.evidence.get("reset_reference_line", "EMA50")
-        title, icon = f"일봉 {reset_line} 재점화", "📈"
+    horizon_badge = ""
+    if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH"}:
+        horizon_badge = "⚡ 단기 스윙"
+        if result.stage == "DAILY_WATCH":
+            title, icon = "일봉 주도봉 눌림", "⚡"
+        else:
+            reset_line = result.evidence.get("reset_reference_line", "EMA50")
+            title, icon = f"일봉 {reset_line} 재점화", "⚡"
+    elif result.stage in {"WEEKLY_WATCH", "WEEKLY_COMPRESSION"}:
+        horizon_badge = "🌊 중기 주봉 추세"
+        if result.stage == "WEEKLY_WATCH":
+            title, icon = "주봉 첫 눌림목", "🌊"
+        else:
+            title, icon = "주봉 베이스 수축 돌파", "🌊"
+    elif result.stage in {"MONTHLY_WATCH", "MONTHLY_COMPRESSION"}:
+        horizon_badge = "🏛️ 장기 월봉 슈퍼사이클"
+        if result.stage == "MONTHLY_WATCH":
+            title, icon = "월봉 대세 첫 눌림목", "🏛️"
+        else:
+            title, icon = "월봉 장기 박스 돌파", "🏛️"
     elif result.stage == "CANDIDATE":
         title, icon = "후보 감시", "👀"
     else:
@@ -65,12 +100,17 @@ def render_telegram(result: Evaluation) -> str:
     clean_code = symbol.code.rsplit(".", 1)[0] if is_us else symbol.code
     if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH"}:
         signal_label = f"{result.signal_time:%Y-%m-%d} (현지 거래일)"
+    elif result.stage in {"WEEKLY_WATCH", "WEEKLY_COMPRESSION"}:
+        signal_label = f"{result.signal_time:%Y-%m-%d} (주봉 기준)"
+    elif result.stage in {"MONTHLY_WATCH", "MONTHLY_COMPRESSION"}:
+        signal_label = f"{result.signal_time:%Y-%m} (월봉 기준)"
     else:
         signal_label = f"{result.signal_time.astimezone(KST):%Y-%m-%d %H:%M} (KST)"
     regime = result.evidence.get("market_regime")
     regime_badge = f" · 장세: <code>{regime} {'🟢' if regime == 'BULL' else '🟡' if regime == 'CHOP' else '🔴'}</code>" if regime else ""
+    header_category = f"{horizon_badge} · " if horizon_badge else ""
     lines = [
-        f"{icon} <b>[{market_badge} · {html.escape(result.strategy)} · {title}]</b>",
+        f"{icon} <b>[{market_badge} · {header_category}{html.escape(result.strategy)} · {title}]</b>",
         f'<a href="{html.escape(stock_url(symbol), quote=True)}"><b>{html.escape(symbol.name)} ({html.escape(clean_code)})</b></a>',
         f"• 시장: <code>{html.escape(symbol.market)}</code> · 등급: <code>{html.escape(result.grade or '-')}</code>{regime_badge}",
         f"• 기준: <code>{signal_label}</code>",
@@ -102,6 +142,42 @@ def render_telegram(result: Evaluation) -> str:
             f"• 재점화 거래대금: <code>{_number(evidence.get('signal_value_ratio'))}배</code> · 구조 무효화 거리 <code>{_number(evidence.get('stop_distance_pct'))}%</code>",
             f"• 다음 날 시가: <code>{_number(evidence.get('opening_price'), price_digits, curr_prefix)}</code> · {html.escape(opening_status)}",
             "• 확정된 전일 일봉의 추천 후보이며, 당일 실시간 진입 신호나 자동 주문이 아닙니다.",
+        ])
+    elif result.stage == "WEEKLY_WATCH":
+        lines.extend([
+            f"• 확정 주봉: <code>{html.escape(str(evidence.get('weekly_basis_date', '-')))}</code> · 종가 <code>{_number(evidence.get('weekly_close'), price_digits, curr_prefix)}</code>",
+            f"• 9주/20주/50주선: <code>{_number(evidence.get('ema9w'), price_digits, curr_prefix)} / {_number(evidence.get('sma20w'), price_digits, curr_prefix)} / {_number(evidence.get('ema50w'), price_digits, curr_prefix)}</code>",
+            f"• 주도 주봉: <code>{html.escape(str(evidence.get('impulse_date', '-')))}</code> · 거래량 <code>{_number(evidence.get('impulse_vol_ratio'))}x</code> · 주간상승폭 <code>+{_number(evidence.get('impulse_gain_pct'))}%</code>",
+            f"• 눌림 주수: <code>{evidence.get('pullback_weeks')}주</code> · 저가 <code>{_number(evidence.get('pullback_low'), price_digits, curr_prefix)}</code> · 거래량 고갈 <code>{_number(evidence.get('volume_dry_ratio'))}배</code>",
+            f"• 목표 기간: <code>{evidence.get('holding_target', '1개월 ~ 6개월')}</code>",
+            f"• 익절 원칙: <code>{evidence.get('trailing_rule', '주봉 9주선 이탈 시 트레일링')}</code>",
+        ])
+    elif result.stage == "WEEKLY_COMPRESSION":
+        lines.extend([
+            f"• 확정 주봉: <code>{html.escape(str(evidence.get('weekly_basis_date', '-')))}</code> · 종가 <code>{_number(evidence.get('weekly_close'), price_digits, curr_prefix)}</code>",
+            f"• 9주/20주/50주선: <code>{_number(evidence.get('ema9w'), price_digits, curr_prefix)} / {_number(evidence.get('sma20w'), price_digits, curr_prefix)} / {_number(evidence.get('ema50w'), price_digits, curr_prefix)}</code>",
+            f"• 수축 베이스: <code>{evidence.get('base_weeks')}주간 변동폭 {_number(evidence.get('base_range_pct'))}%</code> (저가: {_number(evidence.get('base_low'), price_digits, curr_prefix)})",
+            f"• 재점화 거래량: <code>{_number(evidence.get('ignition_vol_ratio'))}배 돌파</code>",
+            f"• 목표 기간: <code>{evidence.get('holding_target', '1개월 ~ 6개월')}</code>",
+            f"• 익절 원칙: <code>{evidence.get('trailing_rule', '주봉 9주선 이탈 시 트레일링')}</code>",
+        ])
+    elif result.stage == "MONTHLY_WATCH":
+        lines.extend([
+            f"• 확정 월봉: <code>{html.escape(str(evidence.get('monthly_basis_date', '-')))}</code> · 종가 <code>{_number(evidence.get('monthly_close'), price_digits, curr_prefix)}</code>",
+            f"• 9개월/20개월선: <code>{_number(evidence.get('ema9m'), price_digits, curr_prefix)} / {_number(evidence.get('sma20m'), price_digits, curr_prefix)}</code>",
+            f"• 대세 주도봉: <code>{html.escape(str(evidence.get('impulse_date', '-')))}</code> · 거래량 <code>{_number(evidence.get('impulse_vol_ratio'))}x</code> · 월간상승폭 <code>+{_number(evidence.get('impulse_gain_pct'))}%</code>",
+            f"• 눌림 개월: <code>{evidence.get('pullback_months')}개월</code> · 저가 <code>{_number(evidence.get('pullback_low'), price_digits, curr_prefix)}</code> · 거래량 고갈 <code>{_number(evidence.get('volume_dry_ratio'))}배</code>",
+            f"• 목표 기간: <code>{evidence.get('holding_target', '6개월 ~ 2년 (텐배거 파동)')}</code>",
+            f"• 익절 원칙: <code>{evidence.get('trailing_rule', '월봉 9월선 이탈 시 최종 졸업')}</code>",
+        ])
+    elif result.stage == "MONTHLY_COMPRESSION":
+        lines.extend([
+            f"• 확정 월봉: <code>{html.escape(str(evidence.get('monthly_basis_date', '-')))}</code> · 종가 <code>{_number(evidence.get('monthly_close'), price_digits, curr_prefix)}</code>",
+            f"• 9개월/20개월선: <code>{_number(evidence.get('ema9m'), price_digits, curr_prefix)} / {_number(evidence.get('sma20m'), price_digits, curr_prefix)}</code>",
+            f"• 장기 박스 수축: <code>{evidence.get('base_months')}개월간 변동폭 {_number(evidence.get('base_range_pct'))}%</code>",
+            f"• 재점화 거래량: <code>{_number(evidence.get('ignition_vol_ratio'))}배 돌파</code>",
+            f"• 목표 기간: <code>{evidence.get('holding_target', '6개월 ~ 2년 (텐배거 파동)')}</code>",
+            f"• 익절 원칙: <code>{evidence.get('trailing_rule', '월봉 9월선 이탈 시 최종 졸업')}</code>",
         ])
     elif result.strategy.startswith("#2"):
         lines.extend([

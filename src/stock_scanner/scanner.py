@@ -7,18 +7,34 @@ from stock_scanner.data.provider import DataUnavailable
 from stock_scanner.data.resample import resample_session
 from stock_scanner.models import Evaluation, Symbol
 from stock_scanner.storage import Store
-from stock_scanner.strategies import daily_compression, daily_watch, trend_pullback, w_reversal
+from stock_scanner.strategies import (
+    daily_compression,
+    daily_watch,
+    monthly_compression,
+    monthly_watch,
+    trend_pullback,
+    w_reversal,
+    weekly_compression,
+    weekly_watch,
+)
 
 
-def _select_daily_signal(pullback: Evaluation | None, compression: Evaluation | None) -> list[Evaluation]:
-    """One symbol/day produces one recommendation, with an explicit tie rule."""
+def _select_signal(
+    pullback: Evaluation | None, compression: Evaluation | None,
+    pullback_label: str, compression_label: str,
+) -> list[Evaluation]:
+    """One symbol/period produces one recommendation, with an explicit tie rule."""
     if pullback is None:
         return [compression] if compression else []
     if compression is None:
         return [pullback]
     chosen = compression if compression.grade == "S" and pullback.grade != "S" else pullback
-    chosen.evidence["also_matched"] = "#2" if chosen is compression else "#4"
+    chosen.evidence["also_matched"] = pullback_label if chosen is compression else compression_label
     return [chosen]
+
+
+def _select_daily_signal(pullback: Evaluation | None, compression: Evaluation | None) -> list[Evaluation]:
+    return _select_signal(pullback, compression, "#2", "#4")
 
 
 def _annotate_opening_gap(result: Evaluation, daily: list, session_date: date) -> None:
@@ -168,3 +184,63 @@ def load_bars(store: Store, symbol: str, timeframe: str, limit: int) -> list:
         is_complete=bool(row[11]), is_short_session_bar=bool(row[12]),
         contains_closing_auction=bool(row[13]), source=row[14],
     ) for row in reversed(rows)]
+
+
+def scan_weekly_symbol(
+    symbol: Symbol, provider: Any, store: Store,
+    settings: dict[str, Any], session_date: date,
+) -> list[Evaluation]:
+    """Scan weekly timeframe for Strategy #1 (Weekly Watch) & #4 (Weekly Compression)."""
+    weekly = provider.weekly_bars(symbol, count=260)
+    scan_week = session_date.isocalendar()[:2]
+    completed_weekly = [
+        row for row in weekly
+        if row.is_complete and (
+            row.timestamp.date().isocalendar()[:2] < scan_week
+            or (session_date.weekday() >= 5
+                and row.timestamp.date().isocalendar()[:2] == scan_week)
+        )
+    ]
+    if len(completed_weekly) < 50:
+        return []
+
+    store.upsert_bars(completed_weekly)
+
+    watch_config = settings.get("weekly_watch", {})
+    compression_config = settings.get("weekly_compression", {})
+
+    w1_res = weekly_watch.evaluate(symbol, completed_weekly, watch_config, session_date)
+    w4_res = weekly_compression.evaluate(symbol, completed_weekly, compression_config, session_date)
+
+    results = _select_signal(w1_res, w4_res, "#1", "#4")
+    for r in results:
+        store.record_evaluation(r)
+    return results
+
+
+def scan_monthly_symbol(
+    symbol: Symbol, provider: Any, store: Store,
+    settings: dict[str, Any], session_date: date,
+) -> list[Evaluation]:
+    """Scan monthly timeframe for Strategy #1 (Monthly Watch) & #4 (Monthly Compression)."""
+    monthly = provider.monthly_bars(symbol, count=120)
+    completed_monthly = [
+        row for row in monthly
+        if row.is_complete
+        and (row.timestamp.year, row.timestamp.month) < (session_date.year, session_date.month)
+    ]
+    if len(completed_monthly) < 25:
+        return []
+
+    store.upsert_bars(completed_monthly)
+
+    watch_config = settings.get("monthly_watch", {})
+    compression_config = settings.get("monthly_compression", {})
+
+    m1_res = monthly_watch.evaluate(symbol, completed_monthly, watch_config, session_date)
+    m4_res = monthly_compression.evaluate(symbol, completed_monthly, compression_config, session_date)
+
+    results = _select_signal(m1_res, m4_res, "#1", "#4")
+    for r in results:
+        store.record_evaluation(r)
+    return results

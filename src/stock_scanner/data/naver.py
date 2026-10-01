@@ -48,28 +48,67 @@ class NaverProvider:
             self._last_request = time.monotonic()
         return payload
 
+    def _parse_fchart_bars(
+        self, payload: bytes, symbol: Symbol, timeframe: str, source: str
+    ) -> list[Bar]:
+        root = ET.fromstring(payload.decode("euc-kr"))
+        rows = []
+        for item in root.findall(".//item"):
+            stamp, opened, high, low, close, volume = item.attrib["data"].split("|")
+            o, h, l, c, v = float(opened), float(high), float(low), float(close), float(volume)
+            # When trading is suspended (corporate split, capital reduction, etc.),
+            # Naver FChart often returns high=0, low=0, volume=0 with close > 0.
+            # Normalize zero/flat values to preserve envelope and continuity.
+            if c > 0:
+                if o <= 0:
+                    o = c
+                if h < max(o, c):
+                    h = max(o, c)
+                if l <= 0 or l > min(o, c):
+                    l = min(o, c)
+            if min(o, h, l, c) <= 0:
+                continue
+            rows.append(
+                Bar(
+                    symbol=symbol.code,
+                    timeframe=timeframe,
+                    timestamp=datetime.strptime(stamp, "%Y%m%d").replace(tzinfo=KST),
+                    open=o, high=h, low=l, close=c,
+                    volume=v, source=source, value_quality="missing",
+                )
+            )
+        return validate_bars(rows)
+
     def daily_bars(self, symbol: Symbol, count: int = 520) -> list[Bar]:
         payload = self._get(
             self.DAILY_URL,
             {"symbol": symbol.code, "timeframe": "day", "count": count, "requestType": 0},
         )
         try:
-            root = ET.fromstring(payload.decode("euc-kr"))
-            rows = []
-            for item in root.findall(".//item"):
-                stamp, opened, high, low, close, volume = item.attrib["data"].split("|")
-                rows.append(
-                    Bar(
-                        symbol=symbol.code,
-                        timeframe="1d",
-                        timestamp=datetime.strptime(stamp, "%Y%m%d").replace(tzinfo=KST),
-                        open=float(opened), high=float(high), low=float(low), close=float(close),
-                        volume=float(volume), source="naver:fchart", value_quality="missing",
-                    )
-                )
+            return self._parse_fchart_bars(payload, symbol, "1d", "naver:fchart")
         except (ET.ParseError, KeyError, ValueError) as exc:
             raise DataUnavailable(f"Naver daily payload changed: {exc}") from exc
-        return validate_bars(rows)
+
+    def weekly_bars(self, symbol: Symbol, count: int = 260) -> list[Bar]:
+        payload = self._get(
+            self.DAILY_URL,
+            {"symbol": symbol.code, "timeframe": "week", "count": count, "requestType": 0},
+        )
+        try:
+            return self._parse_fchart_bars(payload, symbol, "1w", "naver:fchart:week")
+        except (ET.ParseError, KeyError, ValueError) as exc:
+            raise DataUnavailable(f"Naver weekly payload changed: {exc}") from exc
+
+    def monthly_bars(self, symbol: Symbol, count: int = 120) -> list[Bar]:
+        payload = self._get(
+            self.DAILY_URL,
+            {"symbol": symbol.code, "timeframe": "month", "count": count, "requestType": 0},
+        )
+        try:
+            return self._parse_fchart_bars(payload, symbol, "1m", "naver:fchart:month")
+        except (ET.ParseError, KeyError, ValueError) as exc:
+            raise DataUnavailable(f"Naver monthly payload changed: {exc}") from exc
+
 
     def intraday_minutes(self, symbol: Symbol, session_date: date) -> list[Bar]:
         # The endpoint currently returns only the latest/current session even if

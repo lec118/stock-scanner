@@ -58,7 +58,7 @@ class Store:
         self.connection.execute(
             "INSERT OR REPLACE INTO evaluations VALUES (?,?,?,?,?,?)",
             (result.identity(), result.symbol.code, result.strategy, result.stage,
-             result.signal_time.isoformat(), json.dumps(result.as_dict(), ensure_ascii=False)),
+             result.signal_time.isoformat(), json.dumps(result.as_dict(), ensure_ascii=False, default=str)),
         )
         self.connection.commit()
 

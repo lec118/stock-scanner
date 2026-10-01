@@ -170,3 +170,34 @@ briefing_minute = 50
 bear_market_action = "block"
 chop_market_filter = "s_grade_only"
 
+[weekly_watch]
+enabled = true
+minimum_pullback_bars = 1
+maximum_pullback_bars = 4
+minimum_impulse_pct = 0.10
+maximum_impulse_pct = 0.60
+minimum_impulse_value_ratio = 1.80
+maximum_pullback_value_ratio = 0.75
+sma20_support_buffer_pct = 0.05
+
+[weekly_compression]
+enabled = true
+base_bars_count = 6
+max_base_range_pct = 0.22
+minimum_signal_value_ratio = 1.60
+
+[monthly_watch]
+enabled = true
+minimum_pullback_bars = 1
+maximum_pullback_bars = 3
+minimum_impulse_pct = 0.15
+minimum_impulse_value_ratio = 1.70
+maximum_pullback_value_ratio = 0.75
+sma20_support_buffer_pct = 0.05
+
+[monthly_compression]
+enabled = true
+base_bars_count = 5
+max_base_range_pct = 0.28
+minimum_signal_value_ratio = 1.50
+

@@ -46,6 +46,26 @@ if [[ ! -f "$project_root/.env" ]]; then
   exit 2
 fi
 
+# A previous release could leave both unit names installed. Never run two
+# daily schedulers for this project, and never stop a unit from another path.
+for other_service in stock-scanner krx-stock-scanner; do
+  if [[ "$other_service" == "$service_name" ]]; then
+    continue
+  fi
+  if ! systemctl list-unit-files "$other_service.service" --no-legend 2>/dev/null | grep -q "^$other_service.service"; then
+    continue
+  fi
+  other_root="$(systemctl show -P WorkingDirectory "$other_service.service" 2>/dev/null || true)"
+  if systemctl is-active --quiet "$other_service.service" || systemctl is-enabled --quiet "$other_service.service"; then
+    if [[ "$other_root" != "$project_root" ]]; then
+      echo "ERROR: $other_service.service also exists at '$other_root'; inspect it before deploying" >&2
+      exit 2
+    fi
+    echo "Disabling duplicate scanner unit: $other_service.service"
+    "${root_cmd[@]}" systemctl disable --now "$other_service.service"
+  fi
+done
+
 unit_file="$(mktemp)"
 refresh_unit="$(mktemp)"
 refresh_timer="$(mktemp)"

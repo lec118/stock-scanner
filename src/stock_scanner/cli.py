@@ -21,7 +21,7 @@ from stock_scanner.data.resample import resample_session
 from stock_scanner.data.us import USDailyProvider
 from stock_scanner.data.yahoo import YahooProvider
 from stock_scanner.research.replay import load_verified_csv
-from stock_scanner.scanner import scan_symbol
+from stock_scanner.scanner import scan_monthly_symbol, scan_symbol, scan_weekly_symbol
 from stock_scanner.scheduler import DailyJob, run_daily_jobs
 from stock_scanner.signals import render_summary, render_telegram
 from stock_scanner.storage import Store
@@ -77,7 +77,7 @@ def us_provider_from(settings: dict) -> USDailyProvider:
     return USDailyProvider(primary, fallback)
 
 
-def make_scan_once(root: Path, settings: dict, market: str = "krx"):
+def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: str = "daily"):
     is_us = market.lower() in ("us", "nasdaq", "nyse")
     market_tag = "US" if is_us else "KRX"
 
@@ -107,6 +107,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
         symbols = load_symbols(symbols_path) if symbols_path.exists() else []
         funnel = {
             "market": market_tag,
+            "timeframe": timeframe,
             "universe": len(symbols),
             "data_valid": 0,
             "evaluations": 0,
@@ -117,11 +118,20 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
         today = datetime.now(KST).date()
         for symbol in symbols:
             try:
-                results = scan_symbol(symbol, provider, store, settings, today)
+                if timeframe == "weekly":
+                    results = scan_weekly_symbol(symbol, provider, store, settings, today)
+                elif timeframe == "monthly":
+                    results = scan_monthly_symbol(symbol, provider, store, settings, today)
+                else:
+                    results = scan_symbol(symbol, provider, store, settings, today)
                 funnel["data_valid"] += 1
                 funnel["evaluations"] += len(results)
                 for result in results:
-                    if result.stage in {"CANDIDATE", "DAILY_WATCH", "DAILY_COMPRESSION_WATCH"} and not telegram_config.get("candidate_alerts", True):
+                    if result.stage in {
+                        "CANDIDATE", "DAILY_WATCH", "DAILY_COMPRESSION_WATCH",
+                        "WEEKLY_WATCH", "WEEKLY_COMPRESSION",
+                        "MONTHLY_WATCH", "MONTHLY_COMPRESSION",
+                    } and not telegram_config.get("candidate_alerts", True):
                         continue
                     if result.stage == "ENTRY_CONFIRMED" and not telegram_config.get("entry_alerts", True):
                         continue
@@ -146,12 +156,13 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
             except Exception as exc:
                 funnel["errors"].append(f"{symbol.code}:{type(exc).__name__}:{exc}")
 
-        # Optional Heartbeat summary when no alerts fired
-        if sender and telegram_config.get("heartbeat_enabled") and funnel["alerts"] == 0 and funnel["data_valid"] > 0:
-            heartbeat_id = f"HEARTBEAT:{market_tag}:{today.isoformat()}"
+        # Report an all-data failure as well: otherwise the US job can run
+        # successfully yet stay completely silent when every provider fails.
+        if sender and telegram_config.get("heartbeat_enabled") and funnel["alerts"] == 0:
+            heartbeat_id = f"HEARTBEAT:{market_tag}:{timeframe.upper()}:{today.isoformat()}"
             if not store.alert_exists(heartbeat_id):
                 summary_msg = render_summary(
-                    market_tag, funnel["universe"], funnel["data_valid"], funnel["evaluations"]
+                    market_tag, funnel["universe"], funnel["data_valid"], funnel["evaluations"], timeframe=timeframe,
                 )
                 delivery = sender.send(summary_msg)
                 store.record_alert(
@@ -161,9 +172,12 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx"):
                     delivery_failed = True
 
         print(json.dumps(funnel, ensure_ascii=False))
-        return not delivery_failed
+        # Keep the scheduled job retryable when every provider request failed.
+        # The warning identity is deduplicated, so retries do not spam Telegram.
+        return funnel["data_valid"] > 0 and not delivery_failed
 
-    return scan_once, store
+    return scan_once, store, tracker
+
 
 
 def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
@@ -176,53 +190,89 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
     if not us_enabled:
         markets = [market for market in markets if market != "us"]
 
-    all_success = True
-    resources = [(market, *make_scan_once(root, settings, market=market)) for market in markets]
-    try:
-        if args.once:
-            for _, scan_once, _ in resources:
-                if not scan_once():
-                    all_success = False
-            return 0 if all_success else 1
+    target_timeframe = getattr(args, "timeframe", "daily").lower()
+    timeframes = ["daily", "weekly", "monthly"] if target_timeframe == "all" else [target_timeframe]
+    if "us" in markets and any(tf != "daily" for tf in timeframes):
+        print("Weekly/monthly scans currently support KRX only", file=sys.stderr)
+        return 2
 
-        jobs: list[DailyJob] = []
-        gov_config = settings.get("ai_governor", {})
-        if gov_config.get("enabled", False):
-            from stock_scanner.ai_governor import run_governor_cycle
-
-            def run_briefing() -> bool:
+    if args.once:
+        all_success = True
+        for market in markets:
+            for tf in timeframes:
+                scan_once, store, tracker = make_scan_once(root, settings, market=market, timeframe=tf)
                 try:
-                    run_governor_cycle(root, send_alert=True, model_name=gov_config.get("model", "gpt-4o"))
-                    return True
-                except Exception as exc:
-                    print(f"[Scheduler] AI Briefing error: {exc}")
-                    return False
+                    if not scan_once():
+                        all_success = False
+                finally:
+                    tracker.close()
+                    store.close()
+        return 0 if all_success else 1
 
-            jobs.append(DailyJob(
-                name="AI_BRIEFING", scan_once=run_briefing,
-                hour=int(gov_config.get("briefing_hour", 8)),
-                minute=int(gov_config.get("briefing_minute", 50)),
-                weekdays=frozenset({0, 1, 2, 3, 4}),
-            ))
+    jobs: list[DailyJob] = []
+    gov_config = settings.get("ai_governor", {})
+    if gov_config.get("enabled", False):
+        from stock_scanner.ai_governor import run_governor_cycle
 
-        for market, scan_once, _ in resources:
+        def run_briefing() -> bool:
+            try:
+                run_governor_cycle(root, send_alert=True, model_name=gov_config.get("model", "gpt-4o"))
+                return True
+            except Exception as exc:
+                print(f"[Scheduler] AI Briefing error: {exc}")
+                return False
+
+        jobs.append(DailyJob(
+            name="AI_BRIEFING", scan_once=run_briefing,
+            hour=int(gov_config.get("briefing_hour", 8)),
+            minute=int(gov_config.get("briefing_minute", 50)),
+            weekdays=frozenset({0, 1, 2, 3, 4}),
+        ))
+
+    resources = []
+    try:
+        for market in markets:
+            scan_once, store, tracker = make_scan_once(root, settings, market=market, timeframe="daily")
+            resources.append((store, tracker))
             scanner_config = settings.get("scanner_us" if market == "us" else "scanner", {})
             hour_key = "daily_scan_hour_kst" if market == "us" else "daily_scan_hour"
             minute_key = "daily_scan_minute_kst" if market == "us" else "daily_scan_minute"
-            # A US Monday session is completed on Tuesday KST. Friday is
-            # completed on Saturday KST; KRX runs Monday through Friday.
             weekdays = frozenset({1, 2, 3, 4, 5} if market == "us" else {0, 1, 2, 3, 4})
             jobs.append(DailyJob(
-                name=market.upper(), scan_once=scan_once,
+                name=f"{market.upper()}_DAILY", scan_once=scan_once,
                 hour=int(scanner_config.get(hour_key, 6 if market == "us" else 9)),
                 minute=int(scanner_config.get(minute_key, 30 if market == "us" else 5)),
                 weekdays=weekdays,
             ))
+
+        if "krx" in markets:
+            scan_weekly, store_w, tracker_w = make_scan_once(root, settings, market="krx", timeframe="weekly")
+            resources.append((store_w, tracker_w))
+            jobs.append(DailyJob(
+                name="KRX_WEEKLY", scan_once=scan_weekly,
+                hour=9, minute=0,
+                weekdays=frozenset({5}),
+            ))
+
+            scan_monthly, store_m, tracker_m = make_scan_once(root, settings, market="krx", timeframe="monthly")
+            resources.append((store_m, tracker_m))
+            jobs.append(DailyJob(
+                name="KRX_MONTHLY", scan_once=scan_monthly,
+                hour=16, minute=30,
+                weekdays=frozenset({0, 1, 2, 3, 4}),
+                cadence="monthly",
+            ))
+
+        print("[Scheduler] registered jobs=" + ", ".join(
+            f"{job.name}@{job.hour:02d}:{job.minute:02d} KST" for job in jobs
+        ), flush=True)
         run_daily_jobs(jobs, int(settings.get("scanner", {}).get("poll_seconds", 60)))
     finally:
-        for _, _, store in resources:
+        for store, tracker in resources:
+            tracker.close()
             store.close()
-    return 0 if all_success else 1
+    return 0
+
 
 
 def command_import(args: argparse.Namespace, root: Path, settings: dict) -> int:
@@ -375,6 +425,7 @@ def parser() -> argparse.ArgumentParser:
     sync.add_argument("--code")
     run = commands.add_parser("run", help="scan and optionally send alerts")
     run.add_argument("--market", choices=["krx", "us", "all"], default="krx", help="target market (krx, us, or all)")
+    run.add_argument("--timeframe", choices=["daily", "weekly", "monthly", "all"], default="daily", help="scan timeframe: daily (short), weekly (mid), monthly (long), or all")
     run.add_argument("--once", action="store_true")
     imported = commands.add_parser("import-csv", help="import verified historical bars")
     imported.add_argument("path")

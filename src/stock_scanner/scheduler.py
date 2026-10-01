@@ -17,20 +17,26 @@ class DailyJob:
     hour: int
     minute: int
     weekdays: frozenset[int]
+    cadence: str = "daily"
 
 
 def run_daily_cycle(
-    jobs: list[DailyJob], last_runs: dict[str, tuple[int, int, int]], now: datetime,
+    jobs: list[DailyJob], last_runs: dict[str, tuple[int, ...]], now: datetime,
 ) -> None:
     """Run every due market once without letting one market block the other."""
     local_now = now.astimezone(KST)
-    today = (local_now.year, local_now.month, local_now.day)
     for job in jobs:
         if local_now.weekday() not in job.weekdays:
             continue
         if (local_now.hour, local_now.minute) < (job.hour, job.minute):
             continue
-        if last_runs.get(job.name) == today:
+        if job.cadence == "monthly":
+            run_key = (local_now.year, local_now.month)
+        elif job.cadence == "daily":
+            run_key = (local_now.year, local_now.month, local_now.day)
+        else:
+            raise ValueError(f"Unsupported job cadence: {job.cadence}")
+        if last_runs.get(job.name) == run_key:
             continue
         try:
             succeeded = job.scan_once()
@@ -40,13 +46,13 @@ def run_daily_cycle(
         # A failed Telegram delivery is retryable. Successful alert identities
         # are already de-duplicated by Store, so retrying cannot duplicate them.
         if succeeded is not False:
-            last_runs[job.name] = today
+            last_runs[job.name] = run_key
 
 
 def run_daily_jobs(jobs: list[DailyJob], poll_seconds: int = 60) -> None:
     if not jobs:
         raise ValueError("at least one daily job is required")
-    last_runs: dict[str, tuple[int, int, int]] = {}
+    last_runs: dict[str, tuple[int, ...]] = {}
     while True:
         run_daily_cycle(jobs, last_runs, datetime.now(KST))
         time.sleep(max(15, poll_seconds))

@@ -7,6 +7,17 @@ from stock_scanner.scheduler import DailyJob, KST, run_daily_cycle
 
 
 class MultiMarketSchedulerTests(unittest.TestCase):
+    def test_monthly_job_runs_once_per_month(self):
+        calls: list[str] = []
+        job = DailyJob("KRX_MONTHLY", lambda: calls.append("monthly") or True,
+                       16, 30, frozenset({0, 1, 2, 3, 4}), cadence="monthly")
+        last_runs: dict[str, tuple[int, ...]] = {}
+        run_daily_cycle([job], last_runs, datetime(2026, 10, 1, 16, 30, tzinfo=KST))
+        run_daily_cycle([job], last_runs, datetime(2026, 10, 2, 16, 30, tzinfo=KST))
+        self.assertEqual(calls, ["monthly"])
+        run_daily_cycle([job], last_runs, datetime(2026, 11, 2, 16, 30, tzinfo=KST))
+        self.assertEqual(calls, ["monthly", "monthly"])
+
     def test_krx_and_us_run_on_their_own_kst_sessions(self):
         calls: list[str] = []
         jobs = [
