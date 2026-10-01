@@ -5,13 +5,22 @@ import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, time as clock_time, timezone
 
 from stock_scanner.data.provider import DataCoverage, DataUnavailable
 from stock_scanner.data.naver_us import ET_ZONE, is_us_daily_bar_complete
 from stock_scanner.data.validation import validate_bars
 from stock_scanner.models import Bar, Symbol
-from datetime import time as clock_time
+
+
+def us_week_start_date(timestamp: int) -> date:
+    """Map a UTC-midnight Monday weekly label to its US trading week.
+
+    Yahoo can label a Monday weekly interval at 00:00 UTC, which is still
+    Sunday in New York. That Sunday belongs to the *following* US week.
+    """
+    local_date = datetime.fromtimestamp(timestamp, tz=timezone.utc).astimezone(ET_ZONE).date()
+    return local_date + timedelta(days=1) if local_date.weekday() == 6 else local_date
 
 
 def is_us_weekly_bar_complete(bar_date: date, now: datetime) -> bool:
@@ -175,8 +184,7 @@ class YahooProvider:
             if None in (o, h, l, c, v) or min(o, h, l, c) <= 0:
                 continue
 
-            dt = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(ET_ZONE)
-            bar_date = dt.date()
+            bar_date = us_week_start_date(ts)
             bar_timestamp = datetime(bar_date.year, bar_date.month, bar_date.day, tzinfo=ET_ZONE)
             traded_val = float(c) * float(v)
 
