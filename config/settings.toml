@@ -187,7 +187,7 @@ max_base_range_pct = 0.22
 minimum_signal_value_ratio = 1.60
 
 [monthly_watch]
-enabled = true
+enabled = false
 minimum_pullback_bars = 1
 maximum_pullback_bars = 3
 minimum_impulse_pct = 0.15
@@ -196,7 +196,7 @@ maximum_pullback_value_ratio = 0.75
 sma20_support_buffer_pct = 0.05
 
 [monthly_compression]
-enabled = true
+enabled = false
 base_bars_count = 5
 max_base_range_pct = 0.28
 minimum_signal_value_ratio = 1.50

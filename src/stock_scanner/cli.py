@@ -191,7 +191,7 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
         markets = [market for market in markets if market != "us"]
 
     target_timeframe = getattr(args, "timeframe", "daily").lower()
-    timeframes = ["daily", "weekly", "monthly"] if target_timeframe == "all" else [target_timeframe]
+    timeframes = ["daily", "weekly"] if target_timeframe == "all" else [target_timeframe]
     if "us" in markets and any(tf != "daily" for tf in timeframes):
         print("Weekly/monthly scans currently support KRX only", file=sys.stderr)
         return 2
@@ -254,14 +254,19 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
                 weekdays=frozenset({5}),
             ))
 
-            scan_monthly, store_m, tracker_m = make_scan_once(root, settings, market="krx", timeframe="monthly")
-            resources.append((store_m, tracker_m))
-            jobs.append(DailyJob(
-                name="KRX_MONTHLY", scan_once=scan_monthly,
-                hour=16, minute=30,
-                weekdays=frozenset({0, 1, 2, 3, 4}),
-                cadence="monthly",
-            ))
+            monthly_enabled = bool(
+                settings.get("monthly_watch", {}).get("enabled", False)
+                or settings.get("monthly_compression", {}).get("enabled", False)
+            )
+            if monthly_enabled:
+                scan_monthly, store_m, tracker_m = make_scan_once(root, settings, market="krx", timeframe="monthly")
+                resources.append((store_m, tracker_m))
+                jobs.append(DailyJob(
+                    name="KRX_MONTHLY", scan_once=scan_monthly,
+                    hour=16, minute=30,
+                    weekdays=frozenset({0, 1, 2, 3, 4}),
+                    cadence="monthly",
+                ))
 
         print("[Scheduler] registered jobs=" + ", ".join(
             f"{job.name}@{job.hour:02d}:{job.minute:02d} KST" for job in jobs

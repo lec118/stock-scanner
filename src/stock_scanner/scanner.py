@@ -223,6 +223,11 @@ def scan_monthly_symbol(
     settings: dict[str, Any], session_date: date,
 ) -> list[Evaluation]:
     """Scan monthly timeframe for Strategy #1 (Monthly Watch) & #4 (Monthly Compression)."""
+    watch_config = settings.get("monthly_watch", {})
+    compression_config = settings.get("monthly_compression", {})
+    if not watch_config.get("enabled", True) and not compression_config.get("enabled", True):
+        return []
+
     monthly = provider.monthly_bars(symbol, count=120)
     completed_monthly = [
         row for row in monthly
