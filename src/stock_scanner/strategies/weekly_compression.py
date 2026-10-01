@@ -54,7 +54,8 @@ def evaluate(
     med_prior_vol = median(prior_vols) if prior_vols else 1.0
     base_vols = [_activity(r) for r in base_bars]
     med_base_vol = median(base_vols) if base_vols else med_prior_vol
-    if med_prior_vol > 0 and (med_base_vol / med_prior_vol) > 0.88:
+    max_base_dry_ratio = float(config.get("max_base_dry_ratio", 0.92))
+    if med_prior_vol > 0 and (med_base_vol / med_prior_vol) > max_base_dry_ratio:
         return None  # Volume didn't dry during compression
 
     curr_vol = _activity(signal)

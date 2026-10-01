@@ -192,8 +192,8 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
 
     target_timeframe = getattr(args, "timeframe", "daily").lower()
     timeframes = ["daily", "weekly"] if target_timeframe == "all" else [target_timeframe]
-    if "us" in markets and any(tf != "daily" for tf in timeframes):
-        print("Weekly/monthly scans currently support KRX only", file=sys.stderr)
+    if "us" in markets and any(tf == "monthly" for tf in timeframes):
+        print("Monthly scans currently support KRX only", file=sys.stderr)
         return 2
 
     if args.once:
@@ -243,6 +243,15 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
                 hour=int(scanner_config.get(hour_key, 6 if market == "us" else 9)),
                 minute=int(scanner_config.get(minute_key, 30 if market == "us" else 5)),
                 weekdays=weekdays,
+            ))
+
+        if "us" in markets:
+            scan_weekly_us, store_w_us, tracker_w_us = make_scan_once(root, settings, market="us", timeframe="weekly")
+            resources.append((store_w_us, tracker_w_us))
+            jobs.append(DailyJob(
+                name="US_WEEKLY", scan_once=scan_weekly_us,
+                hour=6, minute=35,
+                weekdays=frozenset({5}),
             ))
 
         if "krx" in markets:

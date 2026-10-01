@@ -11,6 +11,18 @@ from stock_scanner.data.provider import DataCoverage, DataUnavailable
 from stock_scanner.data.naver_us import ET_ZONE, is_us_daily_bar_complete
 from stock_scanner.data.validation import validate_bars
 from stock_scanner.models import Bar, Symbol
+from datetime import time as clock_time
+
+
+def is_us_weekly_bar_complete(bar_date: date, now: datetime) -> bool:
+    local_now = now.astimezone(ET_ZONE)
+    now_week = local_now.date().isocalendar()[:2]
+    bar_week = bar_date.isocalendar()[:2]
+    if bar_week < now_week:
+        return True
+    if bar_week == now_week:
+        return (local_now.weekday() > 4) or (local_now.weekday() == 4 and local_now.time() >= clock_time(16, 15))
+    return False
 
 
 class YahooProvider:
@@ -120,6 +132,74 @@ class YahooProvider:
 
         if not rows:
             raise DataUnavailable(f"No valid daily bars parsed from Yahoo for {symbol.code}")
+
+        valid = validate_bars(rows)
+        return valid[-count:] if len(valid) > count else valid
+
+    def weekly_bars(self, symbol: Symbol, count: int = 260) -> list[Bar]:
+        ticker = symbol.code
+        if ticker.endswith((".O", ".N", ".A")):
+            ticker = ticker.rsplit(".", 1)[0]
+        ticker = ticker.replace(".", "-")
+        url = self.CHART_URL.format(ticker=ticker)
+        query_range = "5y" if count > 150 else ("2y" if count > 80 else "1y")
+        payload = self._get(url, {"range": query_range, "interval": "1wk"})
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise DataUnavailable(f"Yahoo response not valid JSON for {symbol.code}: {exc}") from exc
+
+        chart_result = data.get("chart", {}).get("result")
+        if not chart_result:
+            error = data.get("chart", {}).get("error")
+            raise DataUnavailable(f"Yahoo chart error for {symbol.code}: {error}")
+
+        result_item = chart_result[0]
+        timestamps = result_item.get("timestamp", [])
+        quote = result_item.get("indicators", {}).get("quote", [{}])[0]
+        opens = quote.get("open", [])
+        highs = quote.get("high", [])
+        lows = quote.get("low", [])
+        closes = quote.get("close", [])
+        volumes = quote.get("volume", [])
+
+        rows: list[Bar] = []
+        now = self._now_fn()
+        for i, ts in enumerate(timestamps):
+            o = opens[i] if i < len(opens) else None
+            h = highs[i] if i < len(highs) else None
+            l = lows[i] if i < len(lows) else None
+            c = closes[i] if i < len(closes) else None
+            v = volumes[i] if i < len(volumes) else None
+
+            if None in (o, h, l, c, v) or min(o, h, l, c) <= 0:
+                continue
+
+            dt = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(ET_ZONE)
+            bar_date = dt.date()
+            bar_timestamp = datetime(bar_date.year, bar_date.month, bar_date.day, tzinfo=ET_ZONE)
+            traded_val = float(c) * float(v)
+
+            rows.append(
+                Bar(
+                    symbol=symbol.code,
+                    timeframe="1w",
+                    timestamp=bar_timestamp,
+                    open=float(o),
+                    high=float(h),
+                    low=float(l),
+                    close=float(c),
+                    volume=float(v),
+                    traded_value=traded_val,
+                    estimated_traded_value=traded_val,
+                    value_quality="close_x_volume",
+                    is_complete=is_us_weekly_bar_complete(bar_date, now),
+                    source="yahoo:v8-chart:week",
+                )
+            )
+
+        if not rows:
+            raise DataUnavailable(f"No valid weekly bars parsed from Yahoo for {symbol.code}")
 
         valid = validate_bars(rows)
         return valid[-count:] if len(valid) > count else valid

@@ -179,6 +179,52 @@ class TestMultiframeStrategies(unittest.TestCase):
         self.assertIn("월봉 장기", monthly_summary)
         self.assertIn("조건 부합 종목 0건", monthly_summary)
 
+    def test_us_weekly_scan_and_rendering(self):
+        us_sym = Symbol("WBD.O", "Warner Bros Discovery", "NASDAQ")
+        bars = make_bar_series(60, timeframe="1w")
+        provider = SimpleNamespace(weekly_bars=lambda *_args, **_kwargs: bars)
+        store = MagicMock()
+        with patch.object(weekly_watch, "evaluate", return_value=None), \
+             patch.object(weekly_compression, "evaluate", return_value=None):
+            results = scan_weekly_symbol(us_sym, provider, store, {}, date(2026, 10, 1))
+            self.assertEqual(results, [])
+
+        ev = Evaluation(
+            symbol=us_sym,
+            strategy="#4_Weekly_Compression",
+            stage="WEEKLY_COMPRESSION",
+            grade="S",
+            signal_time=datetime(2026, 9, 21, tzinfo=KST),
+            trigger=30.86,
+            chase_limit=31.79,
+            invalidation=26.60,
+            nearest_resistance=None,
+            rr=None,
+            reasons=["주봉 6주간 변동성 수축 후 대량 거래대금 상방 돌파"],
+            evidence={
+                "timeframe": "1w",
+                "weekly_basis_date": "2026-09-21",
+                "weekly_close": 30.86,
+                "ema9w": 28.37,
+                "sma20w": 27.31,
+                "ema50w": 25.22,
+                "base_weeks": 6,
+                "base_range_pct": 9.0,
+                "base_high": 28.99,
+                "base_low": 26.60,
+                "ignition_vol_ratio": 6.31,
+                "stop_distance_pct": 13.8,
+                "holding_target": "1개월 ~ 6개월 (중기 추세)",
+                "trailing_rule": "주봉 9주선(EMA9W) 하향 이탈 시 트레일링 익절",
+            },
+        )
+        msg = render_telegram(ev)
+        self.assertIn("🇺🇸 미국주식", msg)
+        self.assertIn("🌊 중기 주봉 추세", msg)
+        self.assertIn("Warner Bros Discovery", msg)
+        self.assertIn("$30.86", msg)
+        self.assertIn("$28.37", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
