@@ -17,6 +17,25 @@ from stock_scanner.strategies import (
     weekly_compression,
     weekly_watch,
 )
+from stock_scanner.universe import get_stock_sector
+
+
+def _leading_sector_names(settings: dict[str, Any]) -> set[str]:
+    """Today's leading industries from the (fresh, validated) regime state, if any."""
+    state = settings.get("_regime_state")
+    names = state.get("leading_sector_names") if isinstance(state, dict) else None
+    return {name for name in names if isinstance(name, str)} if isinstance(names, list) else set()
+
+
+def _annotate_sector(results: list[Evaluation], symbol: Symbol, leading: set[str]) -> None:
+    """Soft badge only: a leading sector never adds or removes a recommendation."""
+    sector = get_stock_sector(symbol.code)
+    if not sector:
+        return
+    for result in results:
+        result.evidence["sector"] = sector
+        if sector in leading:
+            result.evidence["is_leading_sector"] = True
 
 
 def _select_signal(
@@ -123,21 +142,7 @@ def scan_symbol(
     if regime:
         for result in results:
             result.evidence["market_regime"] = regime
-    from stock_scanner.universe import get_stock_sector
-    stock_sector = get_stock_sector(symbol.code)
-    if stock_sector:
-        leading_names: list[str] = []
-        if isinstance(regime_state, dict):
-            leading_names = regime_state.get("leading_sector_names", [])
-            if not leading_names and "leading_sectors" in regime_state:
-                leading_names = [
-                    s.get("sector") if isinstance(s, dict) else str(s)
-                    for s in regime_state.get("leading_sectors", [])
-                ]
-        for result in results:
-            result.evidence["sector"] = stock_sector
-            if stock_sector in leading_names[:3]:
-                result.evidence["is_leading_sector"] = True
+    _annotate_sector(results, symbol, _leading_sector_names(settings))
     if regime == "CHOP" and (
         controls["only_s_grade_in_chop"]
         or governor_config.get("chop_market_filter") == "s_grade_only"
@@ -228,11 +233,8 @@ def scan_weekly_symbol(
     w4_res = weekly_compression.evaluate(symbol, completed_weekly, compression_config, session_date)
 
     results = _select_signal(w1_res, w4_res, "#1", "#4")
-    from stock_scanner.universe import get_stock_sector
-    stock_sector = get_stock_sector(symbol.code)
+    _annotate_sector(results, symbol, _leading_sector_names(settings))
     for r in results:
-        if stock_sector:
-            r.evidence["sector"] = stock_sector
         store.record_evaluation(r)
     return results
 
@@ -265,10 +267,7 @@ def scan_monthly_symbol(
     m4_res = monthly_compression.evaluate(symbol, completed_monthly, compression_config, session_date)
 
     results = _select_signal(m1_res, m4_res, "#1", "#4")
-    from stock_scanner.universe import get_stock_sector
-    stock_sector = get_stock_sector(symbol.code)
+    _annotate_sector(results, symbol, _leading_sector_names(settings))
     for r in results:
-        if stock_sector:
-            r.evidence["sector"] = stock_sector
         store.record_evaluation(r)
     return results

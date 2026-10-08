@@ -403,6 +403,94 @@ class AIGovernorTests(unittest.TestCase):
         self.assertNotIn("업종: <code>반도체와반도체장비</code> 🔥", msg_normal)
 
 
+class MacroReviewRegressionTests(unittest.TestCase):
+    def test_secular_trend_missing_data_never_confirms_bull_or_bear(self):
+        from stock_scanner.ai_governor import classify_secular_trend as classify
+        self.assertEqual("SECULAR_BULL", classify(True, True, 1340.0))
+        self.assertEqual("SECULAR_BULL", classify(True, True, 0.0))  # FX unknown is not stress
+        self.assertEqual("RANGE_BOUND", classify(True, True, 1400.0))
+        self.assertEqual("SECULAR_BEAR", classify(False, False, 1340.0))
+        self.assertEqual("SECULAR_BEAR", classify(False, True, 1400.0))
+        self.assertEqual("RANGE_BOUND", classify(False, True, 1340.0))
+        self.assertEqual("RANGE_BOUND", classify(None, True, 1340.0))
+        self.assertEqual("RANGE_BOUND", classify(True, None, 1340.0))
+        self.assertEqual("RANGE_BOUND", classify(False, None, 1340.0))
+
+    def test_short_history_yields_unknown_200ma_not_bullish(self):
+        from stock_scanner.ai_governor import _index_snapshot
+        rows = [(date(2026, 1, 1) + timedelta(days=i), 100.0 + i) for i in range(70)]
+        snap = _index_snapshot(rows)
+        self.assertIsNone(snap["sma200"])
+        self.assertIsNone(snap["above_sma200"])
+        self.assertTrue(_index_snapshot(rows * 3)["sma200"])
+
+    def test_history_failure_keeps_us_quote(self):
+        quote = {"name": "S&P 500", "price": 7800.0, "change_ratio": -0.2}
+        rows = [(date(2026, 9, 1) + timedelta(days=i), 100.0) for i in range(70)]
+        with patch("stock_scanner.ai_governor.fetch_krx_index_daily", return_value=rows), \
+             patch("stock_scanner.ai_governor.fetch_usdkrw_exchange", return_value=None), \
+             patch("stock_scanner.ai_governor.fetch_us_index_basic", return_value=dict(quote)), \
+             patch("stock_scanner.ai_governor.fetch_us_index_sma200", return_value=None), \
+             patch("stock_scanner.ai_governor.fetch_top_sectors", return_value=[]):
+            metrics = collect_macro_metrics(datetime(2026, 11, 20, 8, 50, tzinfo=KST))
+        self.assertEqual(7800.0, metrics["sp500"]["price"])
+        self.assertIsNone(metrics["sp500"]["above_sma200"])
+
+    def test_us_sma200_needs_full_window_and_uses_newest_closes(self):
+        from stock_scanner.ai_governor import fetch_us_index_sma200
+        page = [{"closePrice": "1,000.00"}] * 60
+        with patch("stock_scanner.ai_governor._get_json", return_value=page):
+            self.assertEqual(1000.0, fetch_us_index_sma200(".INX"))
+        with patch("stock_scanner.ai_governor._get_json", side_effect=[page, []]):
+            self.assertIsNone(fetch_us_index_sma200(".INX"))  # only 60 closes
+        with patch("stock_scanner.ai_governor._get_json", side_effect=OSError("down")):
+            self.assertIsNone(fetch_us_index_sma200(".INX"))
+
+    def test_top_sectors_ranks_only_universe_industries_with_real_membership(self):
+        from stock_scanner.ai_governor import fetch_top_sectors
+        groups = {"groups": [
+            {"name": "도로와철도운송", "totalCount": 8, "changeRate": "2.9"},
+            {"name": "전기제품", "totalCount": 68, "changeRate": "3.3"},
+            {"name": "화학", "totalCount": 122, "changeRate": "1.1"},
+            {"name": "문구류", "totalCount": 1, "changeRate": "11.4"},
+            {"name": "깨진행", "totalCount": "x", "changeRate": "1"},
+        ]}
+        with patch("stock_scanner.ai_governor._get_json", return_value=groups):
+            ranked = fetch_top_sectors({"전기제품", "화학", "문구류"})
+            everything = fetch_top_sectors()
+        self.assertEqual(["전기제품", "화학"], [s["sector"] for s in ranked])
+        self.assertEqual(["전기제품", "도로와철도운송", "화학"], [s["sector"] for s in everything])
+
+    def test_sector_map_is_read_once(self):
+        from stock_scanner import universe
+        universe._read_sector_map.cache_clear()
+        for _ in range(50):
+            universe.get_stock_sector("000660")
+        info = universe._read_sector_map.cache_info()
+        self.assertEqual(1, info.misses)
+        self.assertEqual(49, info.hits)
+
+    def test_leading_flag_is_soft_and_applies_to_all_timeframes(self):
+        from stock_scanner.scanner import _annotate_sector, _leading_sector_names
+        state = {"_regime_state": {"leading_sector_names": ["반도체와반도체장비", 7, None]}}
+        leading = _leading_sector_names(state)
+        self.assertEqual({"반도체와반도체장비"}, leading)
+        self.assertEqual(set(), _leading_sector_names({}))
+        self.assertEqual(set(), _leading_sector_names({"_regime_state": {"leading_sector_names": "x"}}))
+
+        class Result:
+            def __init__(self):
+                self.evidence = {}
+        hit, miss, unknown = Result(), Result(), Result()
+        _annotate_sector([hit], Symbol("000660", "SK하이닉스", "KOSPI"), leading)
+        _annotate_sector([miss], Symbol("005380", "현대차", "KOSPI"), leading)
+        _annotate_sector([unknown], Symbol("AAPL.O", "Apple", "NASDAQ"), leading)
+        self.assertTrue(hit.evidence["is_leading_sector"])
+        self.assertEqual("자동차", miss.evidence["sector"])
+        self.assertNotIn("is_leading_sector", miss.evidence)
+        self.assertEqual({}, unknown.evidence)
+
+
 if __name__ == "__main__":
     unittest.main()
 

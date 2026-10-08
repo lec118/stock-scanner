@@ -7,6 +7,7 @@ import os
 import time
 import urllib.parse
 import urllib.request
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Protocol
 
@@ -289,32 +290,24 @@ def refresh_symbols_file(
     return counts
 
 
-_SECTOR_MAP_CACHE: dict[str, str] | None = None
+DEFAULT_SECTORS_PATH = Path(__file__).resolve().parents[2] / "data" / "reference" / "stock_sectors.json"
+
+
+@lru_cache(maxsize=4)
+def _read_sector_map(path: str) -> dict[str, str]:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def load_stock_sectors(path: str | Path | None = None) -> dict[str, str]:
-    """Load stock code to sector name mapping from reference json file."""
-    global _SECTOR_MAP_CACHE
-    if path is None and _SECTOR_MAP_CACHE is not None:
-        return _SECTOR_MAP_CACHE
-    if path is None:
-        path = Path(__file__).resolve().parents[2] / "data" / "reference" / "stock_sectors.json"
-    p = Path(path)
-    if not p.exists():
-        return {}
-    try:
-        with p.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-            if path is None:
-                _SECTOR_MAP_CACHE = data
-            return data
-    except Exception:
-        return {}
+    """Stock code -> WICS industry name (read once per path, then cached)."""
+    return _read_sector_map(str(path or DEFAULT_SECTORS_PATH))
 
 
 def get_stock_sector(code: str, path: str | Path | None = None) -> str | None:
-    """Retrieve sector name for a given stock code (6-digit format)."""
-    mapping = load_stock_sectors(path)
-    clean_code = code.strip().zfill(6) if code.strip().isdigit() else code.strip()
-    return mapping.get(clean_code)
-
+    """Industry name for a 6-digit KRX code (symbols are already normalised by ``load_symbols``)."""
+    return load_stock_sectors(path).get(code)

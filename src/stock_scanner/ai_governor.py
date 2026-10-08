@@ -21,12 +21,23 @@ from typing import Any
 
 from stock_scanner.config import env, load_env_file
 from stock_scanner.telegram import TelegramSender
+from stock_scanner.universe import load_stock_sectors
 
 KST = timezone(timedelta(hours=9), name="KST")
 DEFAULT_MODEL = os.getenv("OPENAI_REGIME_MODEL", "gpt-4o")
 PAID_API_OPT_IN = "STOCK_SCANNER_PAID_API"
 MAX_STATE_AGE_MS = 24 * 60 * 60 * 1000  # Covers the following US close (06:30 KST)
 DEFAULT_STATE_REL_PATH = "state/regime_state.json"
+NAVER_HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://m.stock.naver.com/"}
+SMA200_WINDOW = 200
+MIN_SECTOR_MEMBERS = 5  # ignore micro-themes when ranking industries
+LEADING_SECTOR_COUNT = 3
+FX_STRESS_KRW = 1400.0  # USD/KRW at or above this is a risk-off signal
+SECULAR_LABELS = {
+    "SECULAR_BULL": "대세 상승 🟢",
+    "RANGE_BOUND": "대세 횡보/차별화 🟡",
+    "SECULAR_BEAR": "대세 하락 🔴",
+}
 
 BASELINE_PARAMS: dict[str, Any] = {
     "allow_new_entries": True,
@@ -114,108 +125,113 @@ def fetch_krx_index_daily(symbol: str, count: int = 260) -> list[tuple[date, flo
         return []
 
 
-def fetch_us_index_basic(reuters_code: str, fetch_sma200: bool = False) -> dict[str, Any] | None:
-    """Fetch current price and change ratio for US index (.INX, .IXIC), optionally computing 200-SMA."""
-    url = f"https://api.stock.naver.com/index/{reuters_code}/basic"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://m.stock.naver.com/"},
-    )
+def _get_json(url: str, timeout: float = 10) -> Any:
+    """GET a Naver mobile JSON endpoint (shared headers / decoding)."""
+    req = urllib.request.Request(url, headers=NAVER_HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def fetch_us_index_basic(reuters_code: str) -> dict[str, Any] | None:
+    """Fetch current price and change ratio for US index (.INX, .IXIC)."""
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            curr = float(data.get("closePriceRaw", 0.0) or 0.0)
-            result: dict[str, Any] = {
-                "name": data.get("indexName", reuters_code),
-                "price": curr,
-                "change_ratio": float(data.get("fluctuationsRatioRaw", 0.0) or 0.0),
-                "sma200": 0.0,
-                "above_sma200": True,
-            }
-            if fetch_sma200 and curr > 0:
-                closes: list[float] = []
-                for p in range(1, 5):
-                    p_url = f"https://api.stock.naver.com/index/{reuters_code}/price?page={p}&pageSize=60"
-                    p_req = urllib.request.Request(
-                        p_url,
-                        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://m.stock.naver.com/"},
-                    )
-                    with urllib.request.urlopen(p_req, timeout=4) as p_resp:
-                        items = json.loads(p_resp.read().decode("utf-8"))
-                        if not items:
-                            break
-                        closes.extend([
-                            float(str(x.get("closePrice", "0")).replace(",", ""))
-                            for x in items if "closePrice" in x
-                        ])
-                if len(closes) >= 180:
-                    cnt = min(len(closes), 200)
-                    sma200 = round(sum(closes[:cnt]) / cnt, 2)
-                    result["sma200"] = sma200
-                    result["above_sma200"] = curr >= sma200
-            return result
+        data = _get_json(f"https://api.stock.naver.com/index/{reuters_code}/basic")
+        return {
+            "name": data.get("indexName", reuters_code),
+            "price": float(data.get("closePriceRaw", 0.0) or 0.0),
+            "change_ratio": float(data.get("fluctuationsRatioRaw", 0.0) or 0.0),
+        }
     except Exception as exc:
         print(f"[AI Governor] Warning: failed to fetch US index {reuters_code}: {exc}")
         return None
 
 
+def fetch_us_index_sma200(reuters_code: str) -> float | None:
+    """200-day SMA of a US index from Naver's paged history; None if unavailable.
+
+    Kept separate from the quote fetch so a history failure never discards the price.
+    """
+    closes: list[float] = []
+    try:
+        for page in range(1, math.ceil(SMA200_WINDOW / 60) + 1):
+            items = _get_json(
+                f"https://api.stock.naver.com/index/{reuters_code}/price?page={page}&pageSize=60",
+                timeout=4,
+            )
+            if not items:
+                break
+            closes.extend(float(str(item["closePrice"]).replace(",", "")) for item in items)
+    except Exception as exc:
+        print(f"[AI Governor] Warning: failed to fetch {reuters_code} history: {exc}")
+        return None
+    if len(closes) < SMA200_WINDOW:
+        return None
+    return round(sum(closes[:SMA200_WINDOW]) / SMA200_WINDOW, 2)  # newest first
+
+
 def fetch_usdkrw_exchange() -> dict[str, Any] | None:
     """Fetch USD/KRW exchange rate from Naver FX API."""
-    url = "https://api.stock.naver.com/marketindex/exchange/FX_USDKRW"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://m.stock.naver.com/"},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            info = data.get("exchangeInfo", {})
-            close_str = str(info.get("closePrice", "0")).replace(",", "")
-            return {
-                "rate": float(close_str),
-                "change_ratio": float(info.get("fluctuationsRatio", 0.0) or 0.0),
-            }
+        data = _get_json("https://api.stock.naver.com/marketindex/exchange/FX_USDKRW")
+        info = data.get("exchangeInfo", {})
+        return {
+            "rate": float(str(info.get("closePrice", "0")).replace(",", "")),
+            "change_ratio": float(info.get("fluctuationsRatio", 0.0) or 0.0),
+        }
     except Exception as exc:
         print(f"[AI Governor] Warning: failed to fetch USDKRW exchange: {exc}")
         return None
 
 
-def fetch_top_sectors() -> list[dict[str, Any]]:
-    """Fetch top leading industry sectors from Naver Finance JSON API."""
-    url = "https://m.stock.naver.com/api/stocks/industry"
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://m.stock.naver.com/"},
-    )
+def fetch_top_sectors(universe_sectors: set[str] | None = None) -> list[dict[str, Any]]:
+    """Top industries by today's change, best first.
+
+    Micro-themes are dropped, and when ``universe_sectors`` is given only industries
+    that actually contain scanned stocks are ranked (a badge for any other is unreachable).
+    """
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            groups = data.get("groups", [])
-            sectors: list[dict[str, Any]] = []
-            for g in groups:
-                total_cnt = int(g.get("totalCount", 0))
-                # Filter out single-stock or micro-themes (< 5 stocks) to isolate authentic leading industries
-                if total_cnt < 5:
-                    continue
-                try:
-                    ratio = float(g.get("changeRate", 0.0))
-                except (ValueError, TypeError):
-                    ratio = 0.0
-                name = str(g.get("name", "")).strip()
-                if not name:
-                    continue
-                sectors.append({
-                    "sector": name,
-                    "change_ratio": ratio,
-                    "total_count": total_cnt,
-                    "rise_count": int(g.get("riseCount", 0)),
-                    "fall_count": int(g.get("fallCount", 0)),
-                })
-            sectors.sort(key=lambda s: s["change_ratio"], reverse=True)
-            return sectors[:8]
+        groups = _get_json("https://m.stock.naver.com/api/stocks/industry").get("groups", [])
     except Exception as exc:
         print(f"[AI Governor] Warning: failed to fetch top sectors: {exc}")
         return []
+    sectors: list[dict[str, Any]] = []
+    for group in groups:
+        name = str(group.get("name", "")).strip()
+        try:
+            members = int(group.get("totalCount", 0))
+            ratio = float(group.get("changeRate", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if not name or members < MIN_SECTOR_MEMBERS:
+            continue
+        if universe_sectors is not None and name not in universe_sectors:
+            continue
+        sectors.append({"sector": name, "change_ratio": ratio})
+    sectors.sort(key=lambda s: s["change_ratio"], reverse=True)
+    return sectors[:5]
+
+
+def _index_snapshot(series: list[tuple[date, float]]) -> dict[str, Any]:
+    """Price, daily change and 20/60/200-day SMA position for one index."""
+    closes = [close for _, close in series]
+    current = closes[-1] if closes else 0.0
+    prev = closes[-2] if len(closes) >= 2 else current
+
+    def sma(window: int, default: float | None) -> float | None:
+        return round(sum(closes[-window:]) / window, 2) if len(closes) >= window else default
+
+    sma20, sma60, sma200 = sma(20, current), sma(60, current), sma(SMA200_WINDOW, None)
+    return {
+        "price": current,
+        "change_pct": round((current - prev) / prev * 100, 2) if prev > 0 else 0.0,
+        "sma20": sma20,
+        "sma60": sma60,
+        "sma200": sma200,
+        "above_sma20": current >= sma20,
+        "above_sma60": current >= sma60,
+        # None (not True) when history is too short: missing data must not read as bullish.
+        "above_sma200": None if sma200 is None else current >= sma200,
+    }
 
 
 def collect_macro_metrics(now_dt: datetime | None = None) -> dict[str, Any]:
@@ -224,31 +240,16 @@ def collect_macro_metrics(now_dt: datetime | None = None) -> dict[str, Any]:
     # The 08:50 briefing must never classify an unfinished current-day bar.
     # A late service restart may run after the market close, when it is valid.
     complete_today = now_dt.hour >= 16
+
     def completed(rows: list[tuple[date, float]]) -> list[tuple[date, float]]:
         return [row for row in rows if row[0] < now_dt.date()
                 or (complete_today and row[0] == now_dt.date())]
 
-    kospi_bars = completed(fetch_krx_index_daily("KOSPI", count=260))
-    kosdaq_bars = completed(fetch_krx_index_daily("KOSDAQ", count=260))
-    usdkrw = fetch_usdkrw_exchange()
-    sp500 = fetch_us_index_basic(".INX", fetch_sma200=True)
-    nasdaq = fetch_us_index_basic(".IXIC")
-    sectors = fetch_top_sectors()
-
-    def calc_mas(series: list[tuple[date, float]]) -> tuple[float, float, float, float, float]:
-        if not series:
-            return 0.0, 0.0, 0.0, 0.0, 0.0
-        closes = [c for _, c in series]
-        current = closes[-1]
-        prev = closes[-2] if len(closes) >= 2 else current
-        change_pct = round((current - prev) / prev * 100, 2) if prev > 0 else 0.0
-        sma20 = round(sum(closes[-20:]) / 20.0, 2) if len(closes) >= 20 else current
-        sma60 = round(sum(closes[-60:]) / 60.0, 2) if len(closes) >= 60 else current
-        sma200 = round(sum(closes[-200:]) / 200.0, 2) if len(closes) >= 200 else current
-        return current, change_pct, sma20, sma60, sma200
-
-    kospi_curr, kospi_chg, kospi_sma20, kospi_sma60, kospi_sma200 = calc_mas(kospi_bars)
-    kosdaq_curr, kosdaq_chg, kosdaq_sma20, kosdaq_sma60, kosdaq_sma200 = calc_mas(kosdaq_bars)
+    kospi_bars = completed(fetch_krx_index_daily("KOSPI"))
+    kosdaq_bars = completed(fetch_krx_index_daily("KOSDAQ"))
+    sp500 = fetch_us_index_basic(".INX") or {"name": "S&P 500", "price": 0.0, "change_ratio": 0.0}
+    sp500["sma200"] = fetch_us_index_sma200(".INX") if sp500["price"] > 0 else None
+    sp500["above_sma200"] = None if sp500["sma200"] is None else sp500["price"] >= sp500["sma200"]
     latest_allowed = now_dt.date() - timedelta(days=7)
     index_data_valid = all(
         len(bars) >= 60 and bars[-1][0] >= latest_allowed
@@ -256,61 +257,51 @@ def collect_macro_metrics(now_dt: datetime | None = None) -> dict[str, Any]:
         for bars in (kospi_bars, kosdaq_bars)
     )
 
-    kospi_above_200 = kospi_curr >= kospi_sma200 if kospi_sma200 > 0 else True
-    sp500_info = sp500 or {"name": "S&P 500", "price": 0.0, "change_ratio": 0.0, "sma200": 0.0, "above_sma200": True}
-    sp500_above_200 = sp500_info.get("above_sma200", True)
-    rate = usdkrw.get("rate", 0.0) if usdkrw else 0.0
-
-    if kospi_above_200 and sp500_above_200 and (rate < 1420.0 or rate == 0.0):
-        secular_trend = "SECULAR_BULL"
-        secular_label = "대세 상승 🟢"
-        secular_guide = "한·미 주요 지수가 200일선 상단에 위치하는 장기 대세 상승 사이클입니다. 단기 조정 시 주도 섹터 눌림목(#2) 및 수축돌파(#4) 탐색이 유리합니다."
-    elif (not kospi_above_200 and not sp500_above_200) or (not kospi_above_200 and rate >= 1400.0):
-        secular_trend = "SECULAR_BEAR"
-        secular_label = "대세 하락 🔴"
-        secular_guide = "200일선 이탈 및 환율 급등으로 장기 역추세 국면입니다. 장기 보유를 지양하고 현금 보존과 철저한 손절선 준수가 필요합니다."
-    else:
-        secular_trend = "RANGE_BOUND"
-        secular_label = "대세 횡보/차별화 🟡"
-        secular_guide = "200일선 공방 및 시장 간 차별화 국면입니다. 지수 전반의 동반 상승보다는 수급이 집중되는 주도 섹터 중심의 선별 대응이 필요합니다."
-
     return {
         "index_data_valid": index_data_valid,
         "timestamp": now_dt.strftime("%Y-%m-%d %H:%M:%S KST"),
         "date": now_dt.strftime("%Y-%m-%d"),
-        "secular_macro": {
-            "trend": secular_trend,
-            "label": secular_label,
-            "guide": secular_guide,
-            "kospi_above_200": kospi_above_200,
-            "sp500_above_200": sp500_above_200,
-        },
-        "kospi": {
-            "price": kospi_curr,
-            "change_pct": kospi_chg,
-            "sma20": kospi_sma20,
-            "sma60": kospi_sma60,
-            "sma200": kospi_sma200,
-            "above_sma20": kospi_curr >= kospi_sma20 if kospi_sma20 else True,
-            "above_sma60": kospi_curr >= kospi_sma60 if kospi_sma60 else True,
-            "above_sma200": kospi_above_200,
-        },
-        "kosdaq": {
-            "price": kosdaq_curr,
-            "change_pct": kosdaq_chg,
-            "sma20": kosdaq_sma20,
-            "sma60": kosdaq_sma60,
-            "sma200": kosdaq_sma200,
-            "above_sma20": kosdaq_curr >= kosdaq_sma20 if kosdaq_sma20 else True,
-            "above_sma60": kosdaq_curr >= kosdaq_sma60 if kosdaq_sma60 else True,
-            "above_sma200": kosdaq_curr >= kosdaq_sma200 if kosdaq_sma200 else True,
-        },
-        "usdkrw": usdkrw or {"rate": 0.0, "change_ratio": 0.0},
-        "sp500": sp500_info,
-        "nasdaq": nasdaq or {"name": "NASDAQ", "price": 0.0, "change_ratio": 0.0},
-        "leading_sectors": sectors[:5],
-        "leading_sector_names": [s["sector"] for s in sectors[:5]],
+        "kospi": _index_snapshot(kospi_bars),
+        "kosdaq": _index_snapshot(kosdaq_bars),
+        "usdkrw": fetch_usdkrw_exchange() or {"rate": 0.0, "change_ratio": 0.0},
+        "sp500": sp500,
+        "nasdaq": fetch_us_index_basic(".IXIC") or {"name": "NASDAQ", "price": 0.0, "change_ratio": 0.0},
+        "leading_sectors": fetch_top_sectors(set(load_stock_sectors().values())),
     }
+
+
+def classify_secular_trend(
+    kospi_above_200: bool | None, sp500_above_200: bool | None, usdkrw_rate: float,
+) -> str:
+    """Tier-1 macro cycle. ``None`` (missing data) can confirm neither a bull nor a bear."""
+    fx_stress = usdkrw_rate >= FX_STRESS_KRW
+    if kospi_above_200 is True and sp500_above_200 is True and not fx_stress:
+        return "SECULAR_BULL"
+    if kospi_above_200 is False and (sp500_above_200 is False or fx_stress):
+        return "SECULAR_BEAR"
+    return "RANGE_BOUND"
+
+
+def _regime_context(metrics: dict[str, Any]) -> dict[str, Any]:
+    """Macro cycle and leading-sector names persisted with the regime state."""
+    trend = classify_secular_trend(
+        metrics.get("kospi", {}).get("above_sma200"),
+        metrics.get("sp500", {}).get("above_sma200"),
+        metrics.get("usdkrw", {}).get("rate", 0.0),
+    )
+    return {
+        "secular_macro": {"trend": trend, "label": SECULAR_LABELS[trend]},
+        "leading_sector_names": [
+            s["sector"] for s in metrics.get("leading_sectors", [])[:LEADING_SECTOR_COUNT]
+        ],
+    }
+
+
+def _ma200_text(index: dict[str, Any]) -> str:
+    above = index.get("above_sma200")
+    if above is None:
+        return "200일선 데이터 부족"
+    return f"200일선 {index['sma200']:,.1f}pt {'상회 🟢' if above else '하회 🔴'}"
 
 
 def fallback_rule_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
@@ -328,7 +319,7 @@ def fallback_rule_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
     kosdaq_above_20 = kosdaq.get("above_sma20", True)
     nasdaq_chg = nasdaq.get("change_ratio", 0.0)
 
-    # Classification logic (Tier 2: Short-term tactical regime)
+    # Tier 2: short-term tactical regime
     nasdaq_stable = nasdaq.get("price", 0.0) > 0 and nasdaq_chg > -1.0
     if (kospi_above_20 and kospi_above_60) and (kosdaq_above_20 or nasdaq_stable):
         regime = "BULL"
@@ -355,45 +346,20 @@ def fallback_rule_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
         trend_min_rr = 1.8
         guide = "박스권 혼조세 국면. 휩소 방지를 위해 거래량 폭발 S등급 주도주만 선별 추천."
 
-    # Tier 1: Secular Macro Trend
-    secular = metrics.get("secular_macro", {})
-    secular_trend = secular.get("trend")
-    if not secular_trend:
-        kospi_200 = kospi.get("above_sma200", kospi_above_60)
-        sp_200 = sp500.get("above_sma200", True)
-        rate = usdkrw.get("rate", 0.0)
-        if kospi_200 and sp_200 and (rate < 1420.0 or rate == 0.0):
-            secular_trend = "SECULAR_BULL"
-            secular_label = "대세 상승 🟢"
-        elif not kospi_200 and (not sp_200 or rate >= 1400.0):
-            secular_trend = "SECULAR_BEAR"
-            secular_label = "대세 하락 🔴"
-        else:
-            secular_trend = "RANGE_BOUND"
-            secular_label = "대세 횡보/차별화 🟡"
-    else:
-        secular_label = secular.get("label", secular_trend)
-
-    leading_sectors = metrics.get("leading_sectors", [])
+    context = _regime_context(metrics)
     sectors_summary = ", ".join(
         f"{html.escape(str(s['sector']))}({s['change_ratio']:+.1f}%)"
-        for s in leading_sectors[:3]
+        for s in metrics.get("leading_sectors", [])[:LEADING_SECTOR_COUNT]
     )
-
-    kospi_sma200_val = kospi.get("sma200")
-    sp500_sma200_val = sp500.get("sma200")
-    kospi_200_str = f" / 200일선 {kospi_sma200_val:,.1f}pt" if kospi_sma200_val else ""
-    sp500_200_str = f" / 200일선 {sp500_sma200_val:,.1f}pt" if sp500_sma200_val else ""
-
     briefing = (
-        f"<b>[🌐 매크로 거시 대세: {secular_label}]</b>\n"
-        f"• 코스피: {kospi.get('price', 0):,.2f}pt{kospi_200_str} ({'200일선 상회 🟢' if kospi.get('above_sma200', True) else '200일선 하회 🔴'})\n"
-        f"• S&P 500: {sp500.get('price', 0):,.2f}pt{sp500_200_str} ({'200일선 상회 🟢' if sp500.get('above_sma200', True) else '200일선 하회 🔴'})\n"
+        f"<b>[🌐 매크로 거시 대세: {context['secular_macro']['label']}]</b>\n"
+        f"• 코스피: {kospi.get('price', 0):,.2f}pt / {_ma200_text(kospi)}\n"
+        f"• S&P 500: {sp500.get('price', 0):,.2f}pt / {_ma200_text(sp500)}\n"
         f"• 원/달러: {usdkrw.get('rate', 0):,.1f}원 | 나스닥: {nasdaq.get('price', 0):,.2f}pt ({nasdaq.get('change_ratio', 0):+.2f}%)\n\n"
         f"<b>[📊 오늘의 시장 국면: {regime} {'🟢' if regime == 'BULL' else '🟡' if regime == 'CHOP' else '🔴'}]</b>\n"
         f"• 코스피: {kospi.get('price', 0):,.2f}pt ({kospi.get('change_pct', 0):+.2f}%) / 20일선 {kospi.get('sma20', 0):,.2f}pt\n"
         f"• 코스닥: {kosdaq.get('price', 0):,.2f}pt ({kosdaq.get('change_pct', 0):+.2f}%)\n"
-        f"• 🔥 주도 섹터 Top 3: {sectors_summary or '집계 중'}\n\n"
+        f"• 🔥 주도 섹터 Top {LEADING_SECTOR_COUNT}: {sectors_summary or '집계 중'}\n\n"
         f"<b>[🛡️ 퀀트 대응 가이드]</b>\n"
         f"{guide}\n"
         f"• 신규 진입: {'허용' if allow_entries else '🚫 전면 차단 (현금 보존)'}\n"
@@ -403,15 +369,8 @@ def fallback_rule_evaluation(metrics: dict[str, Any]) -> dict[str, Any]:
     return {
         "timestamp": metrics.get("timestamp"),
         "regime": regime,
-        "secular_macro": {
-            "trend": secular_trend,
-            "label": secular_label,
-            "kospi_above_200": kospi.get("above_sma200", True),
-            "sp500_above_200": sp500.get("above_sma200", True),
-        },
-        "leading_sectors": leading_sectors,
-        "leading_sector_names": [s["sector"] for s in leading_sectors if isinstance(s, dict) and "sector" in s],
-        "market_summary": f"Macro: {secular_trend} | Tactical: {regime} (KOSPI 20MA={kospi_above_20})",
+        **context,
+        "market_summary": f"Macro: {context['secular_macro']['trend']} | Tactical: {regime} (KOSPI 20MA={kospi_above_20})",
         "telegram_briefing": briefing,
         "dynamic_params": {
             "allow_new_entries": allow_entries,
@@ -497,9 +456,7 @@ Return JSON format:
             parsed = json.loads(content)
             parsed["timestamp"] = metrics["timestamp"]
             parsed["model_used"] = model_name
-            parsed["secular_macro"] = metrics.get("secular_macro")
-            parsed["leading_sectors"] = metrics.get("leading_sectors", [])
-            parsed["leading_sector_names"] = metrics.get("leading_sector_names", [])
+            parsed.update(_regime_context(metrics))
             # Format telegram briefing tags safely
             briefing = parsed.get("telegram_briefing", "")
             briefing = re.sub(r"<br\s*/?>", "\n", briefing, flags=re.IGNORECASE)

@@ -111,22 +111,13 @@ def render_telegram(result: Evaluation) -> str:
     header_category = f"{horizon_badge} · " if horizon_badge else ""
 
     sector = result.evidence.get("sector")
-    if not sector and not is_us:
-        from stock_scanner.universe import get_stock_sector
-        sector = get_stock_sector(symbol.code)
-    is_leading = result.evidence.get("is_leading_sector", False)
-
-    sector_badge = ""
-    if sector:
-        if is_leading:
-            sector_badge = f" · 업종: <code>{html.escape(sector)}</code> 🔥"
-        else:
-            sector_badge = f" · 업종: <code>{html.escape(sector)}</code>"
+    is_leading = bool(sector) and result.evidence.get("is_leading_sector", False)
+    sector_badge = f" · 업종: <code>{html.escape(sector)}</code>{' 🔥' if is_leading else ''}" if sector else ""
 
     lines = [
         f"{icon} <b>[{market_badge} · {header_category}{html.escape(result.strategy)} · {title}]</b>",
     ]
-    if is_leading and sector:
+    if is_leading:
         lines.append(f"🔥 <b>[주도 섹터 프리미엄: {html.escape(sector)}]</b>")
     lines.extend([
         f'<a href="{html.escape(stock_url(symbol), quote=True)}"><b>{html.escape(symbol.name)} ({html.escape(clean_code)})</b></a>',
