@@ -12,5 +12,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(1.5, parsed["scanner"]["ratio"])
 
 
+    def test_cli_default_market_is_all(self):
+        from stock_scanner.cli import parser
+        p = parser()
+        self.assertEqual("all", p.parse_args(["run"]).market)
+        self.assertEqual("all", p.parse_args(["refresh-universe"]).market)
+
+
 if __name__ == "__main__":
     unittest.main()

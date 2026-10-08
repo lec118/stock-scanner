@@ -8,17 +8,23 @@ from __future__ import annotations
 import tempfile
 import time
 import unittest
+import json
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from stock_scanner.ai_governor import (
     MAX_STATE_AGE_MS,
+    _claim_daily_briefing,
+    _previous_briefing_today,
     collect_macro_metrics,
     evaluate_with_openai,
     fallback_rule_evaluation,
+    run_governor_cycle,
     validate_regime_state,
 )
+from stock_scanner.telegram import Delivery
 from stock_scanner.models import Symbol
 from stock_scanner.scanner import scan_symbol
 from stock_scanner.storage import Store
@@ -36,6 +42,66 @@ VALID_PARAMS = {
 
 
 class AIGovernorTests(unittest.TestCase):
+    def test_morning_briefing_claim_is_atomic_across_workers(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            today = date(2026, 10, 2)
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                claims = list(pool.map(lambda _: _claim_daily_briefing(root, today), range(8)))
+            self.assertEqual(claims.count(True), 1)
+            self.assertFalse(_claim_daily_briefing(root, today))
+            self.assertTrue(_claim_daily_briefing(root, date(2026, 10, 3)))
+
+    def test_upgrade_respects_briefing_already_generated_by_old_release(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state_path = Path(temp_dir) / 'regime_state.json'
+            local = datetime.now(KST).replace(hour=8, minute=50, second=0, microsecond=0)
+            legacy = dict(generated_at_ms=int(local.timestamp() * 1000),
+                          telegram_briefing='<b>BULL</b>')
+            state_path.write_text(json.dumps(legacy), encoding='utf-8')
+            self.assertTrue(_previous_briefing_today(state_path, local.date()))
+            state_path.write_text(json.dumps(dict(legacy, briefing_claim_version=1)), encoding='utf-8')
+            self.assertFalse(_previous_briefing_today(state_path, local.date()))
+
+    def test_upgrade_suppression_survives_another_restart(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            local = datetime.now(KST).replace(hour=8, minute=50, second=0, microsecond=0)
+            state_path = root / 'state' / 'regime_state.json'
+            state_path.parent.mkdir()
+            state_path.write_text(json.dumps(dict(
+                generated_at_ms=int(local.timestamp() * 1000),
+                telegram_briefing='<b>BULL</b>')), encoding='utf-8')
+            fallback = dict(regime='BULL', dynamic_params=dict(VALID_PARAMS),
+                            telegram_briefing='<b>BULL</b>')
+            with (patch('stock_scanner.ai_governor.load_env_file'),
+                  patch('stock_scanner.ai_governor.collect_macro_metrics', return_value={}),
+                  patch('stock_scanner.ai_governor.fallback_rule_evaluation',
+                        side_effect=lambda _: dict(fallback)),
+                  patch('stock_scanner.ai_governor.evaluate_with_openai', return_value=None),
+                  patch('stock_scanner.ai_governor.env', return_value='configured'),
+                  patch('stock_scanner.ai_governor.TelegramSender') as sender):
+                run_governor_cycle(root)
+                run_governor_cycle(root)
+                sender.return_value.send.assert_not_called()
+
+    def test_morning_briefing_is_not_resent_after_restart_or_uncertain_failure(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            fallback = dict(regime='BULL', dynamic_params=dict(VALID_PARAMS),
+                            telegram_briefing='<b>BULL</b>')
+            with (patch('stock_scanner.ai_governor.load_env_file'),
+                  patch('stock_scanner.ai_governor.collect_macro_metrics', return_value={}),
+                  patch('stock_scanner.ai_governor.fallback_rule_evaluation',
+                        side_effect=lambda _: dict(fallback)),
+                  patch('stock_scanner.ai_governor.evaluate_with_openai', return_value=None),
+                  patch('stock_scanner.ai_governor.env', return_value='configured'),
+                  patch('stock_scanner.ai_governor.TelegramSender') as sender):
+                sender.return_value.send.return_value = Delivery(False, 'timeout')
+                run_governor_cycle(root)
+                run_governor_cycle(root)
+                self.assertEqual(sender.return_value.send.call_count, 1)
+
     def test_fallback_rule_evaluation_bull(self):
         metrics = {
             "timestamp": "2026-09-23 09:00:00 KST",
@@ -258,6 +324,85 @@ class AIGovernorTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_secular_macro_regime_classification(self):
+        # 1. Secular Bull: KOSPI > 200MA, S&P 500 > 200MA, USD/KRW stable
+        metrics_bull = {
+            "timestamp": "2026-10-08 08:50:00 KST",
+            "kospi": {"price": 6800.0, "sma20": 6700.0, "sma60": 6500.0, "sma200": 6300.0, "above_sma20": True, "above_sma60": True, "above_sma200": True},
+            "kosdaq": {"price": 850.0, "sma20": 820.0, "above_sma20": True},
+            "sp500": {"price": 7800.0, "sma200": 7200.0, "above_sma200": True},
+            "usdkrw": {"rate": 1340.0, "change_ratio": -0.1},
+            "nasdaq": {"price": 27000.0, "change_ratio": 0.5},
+            "leading_sectors": [{"sector": "반도체와반도체장비", "change_ratio": 2.5}],
+        }
+        res_bull = fallback_rule_evaluation(metrics_bull)
+        self.assertEqual("SECULAR_BULL", res_bull["secular_macro"]["trend"])
+        self.assertIn("매크로 거시 대세: 대세 상승", res_bull["telegram_briefing"])
+        self.assertIn("반도체와반도체장비", res_bull["telegram_briefing"])
+
+        # 2. Secular Bear: KOSPI < 200MA, High FX rate
+        metrics_bear = {
+            "timestamp": "2026-10-08 08:50:00 KST",
+            "kospi": {"price": 5900.0, "sma20": 6100.0, "sma60": 6300.0, "sma200": 6400.0, "above_sma20": False, "above_sma60": False, "above_sma200": False, "change_pct": -2.0},
+            "kosdaq": {"price": 750.0, "sma20": 800.0, "above_sma20": False},
+            "sp500": {"price": 6800.0, "sma200": 7200.0, "above_sma200": False},
+            "usdkrw": {"rate": 1430.0, "change_ratio": 1.2},
+            "nasdaq": {"price": 24000.0, "change_ratio": -2.5},
+            "leading_sectors": [],
+        }
+        res_bear = fallback_rule_evaluation(metrics_bear)
+        self.assertEqual("SECULAR_BEAR", res_bear["secular_macro"]["trend"])
+        self.assertIn("매크로 거시 대세: 대세 하락", res_bear["telegram_briefing"])
+
+    def test_stock_sector_lookup_and_leading_badge_rendering(self):
+        from stock_scanner.universe import get_stock_sector, load_stock_sectors
+        from stock_scanner.signals import render_telegram
+        from stock_scanner.models import Evaluation, Symbol
+
+        # Check universe stock sectors mapping
+        sectors = load_stock_sectors()
+        self.assertGreater(len(sectors), 200)
+        self.assertEqual("반도체와반도체장비", get_stock_sector("000660"))
+
+        # Render evaluation with leading sector
+        sym = Symbol("000660", "SK하이닉스", "KOSPI")
+        now_dt = datetime(2026, 10, 8, 9, 30, tzinfo=KST)
+        ev_leading = Evaluation(
+            symbol=sym, strategy="#2", stage="DAILY_WATCH", signal_time=now_dt,
+            trigger=180000.0, chase_limit=185000.0, invalidation=175000.0,
+            nearest_resistance=195000.0, rr=3.0, grade="S",
+            evidence={
+                "daily_basis_date": "2026-10-07",
+                "daily_close": 180000.0,
+                "sector": "반도체와반도체장비",
+                "is_leading_sector": True,
+                "market_regime": "BULL",
+            }
+        )
+        msg_leading = render_telegram(ev_leading)
+        self.assertIn("주도 섹터 프리미엄: 반도체와반도체장비", msg_leading)
+        self.assertIn("업종: <code>반도체와반도체장비</code> 🔥", msg_leading)
+        self.assertIn("장세: <code>BULL 🟢</code>", msg_leading)
+
+        # Render non-leading sector
+        ev_normal = Evaluation(
+            symbol=sym, strategy="#2", stage="DAILY_WATCH", signal_time=now_dt,
+            trigger=180000.0, chase_limit=185000.0, invalidation=175000.0,
+            nearest_resistance=195000.0, rr=2.0, grade="A",
+            evidence={
+                "daily_basis_date": "2026-10-07",
+                "daily_close": 180000.0,
+                "sector": "반도체와반도체장비",
+                "is_leading_sector": False,
+                "market_regime": "CHOP",
+            }
+        )
+        msg_normal = render_telegram(ev_normal)
+        self.assertNotIn("주도 섹터 프리미엄", msg_normal)
+        self.assertIn("업종: <code>반도체와반도체장비</code>", msg_normal)
+        self.assertNotIn("업종: <code>반도체와반도체장비</code> 🔥", msg_normal)
+
 
 if __name__ == "__main__":
     unittest.main()
+

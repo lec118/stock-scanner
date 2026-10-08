@@ -287,3 +287,34 @@ def refresh_symbols_file(
     counts["risk_codes_excluded"] = len(risk_codes)
     counts["financial_checks"] = len(health_cache)
     return counts
+
+
+_SECTOR_MAP_CACHE: dict[str, str] | None = None
+
+
+def load_stock_sectors(path: str | Path | None = None) -> dict[str, str]:
+    """Load stock code to sector name mapping from reference json file."""
+    global _SECTOR_MAP_CACHE
+    if path is None and _SECTOR_MAP_CACHE is not None:
+        return _SECTOR_MAP_CACHE
+    if path is None:
+        path = Path(__file__).resolve().parents[2] / "data" / "reference" / "stock_sectors.json"
+    p = Path(path)
+    if not p.exists():
+        return {}
+    try:
+        with p.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+            if path is None:
+                _SECTOR_MAP_CACHE = data
+            return data
+    except Exception:
+        return {}
+
+
+def get_stock_sector(code: str, path: str | Path | None = None) -> str | None:
+    """Retrieve sector name for a given stock code (6-digit format)."""
+    mapping = load_stock_sectors(path)
+    clean_code = code.strip().zfill(6) if code.strip().isdigit() else code.strip()
+    return mapping.get(clean_code)
+

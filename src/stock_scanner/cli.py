@@ -181,7 +181,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
 
 
 def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
-    target_market = getattr(args, "market", "krx").lower()
+    target_market = getattr(args, "market", "all").lower()
     markets = ["krx", "us"] if target_market == "all" else [target_market]
     us_enabled = bool(settings.get("scanner_us", {}).get("enabled", False))
     if target_market == "us" and not us_enabled:
@@ -327,7 +327,7 @@ def command_sync_today(args: argparse.Namespace, root: Path, settings: dict) -> 
 
 
 def command_refresh_universe(args: argparse.Namespace, root: Path, settings: dict) -> int:
-    market = getattr(args, "market", "krx").lower()
+    market = getattr(args, "market", "all").lower()
     results = {}
 
     if market in ("krx", "all"):
@@ -438,7 +438,7 @@ def parser() -> argparse.ArgumentParser:
     sync = commands.add_parser("sync-today", help="save current regular-session bars")
     sync.add_argument("--code")
     run = commands.add_parser("run", help="scan and optionally send alerts")
-    run.add_argument("--market", choices=["krx", "us", "all"], default="krx", help="target market (krx, us, or all)")
+    run.add_argument("--market", choices=["krx", "us", "all"], default="all", help="target market (krx, us, or all)")
     run.add_argument("--timeframe", choices=["daily", "weekly", "monthly", "all"], default="daily", help="scan timeframe: daily (short), weekly (mid), monthly (long), or all")
     run.add_argument("--once", action="store_true")
     imported = commands.add_parser("import-csv", help="import verified historical bars")
@@ -446,7 +446,7 @@ def parser() -> argparse.ArgumentParser:
     imported.add_argument("--code", required=True)
     imported.add_argument("--timeframe", choices=["1m", "5m", "15m", "60m", "1d"], required=True)
     refresh = commands.add_parser("refresh-universe", help="refresh liquid common stocks with financial health checks")
-    refresh.add_argument("--market", choices=["krx", "us", "all"], default="krx", help="target market (krx, us, or all)")
+    refresh.add_argument("--market", choices=["krx", "us", "all"], default="all", help="target market (krx, us, or all)")
     refresh.add_argument("--limit-per-market", type=int)
     briefing = commands.add_parser("ai-briefing", help="evaluate market regime and send morning briefing")
     briefing.add_argument("--no-telegram", action="store_true", help="do not send Telegram message")

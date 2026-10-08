@@ -109,12 +109,30 @@ def render_telegram(result: Evaluation) -> str:
     regime = result.evidence.get("market_regime")
     regime_badge = f" · 장세: <code>{regime} {'🟢' if regime == 'BULL' else '🟡' if regime == 'CHOP' else '🔴'}</code>" if regime else ""
     header_category = f"{horizon_badge} · " if horizon_badge else ""
+
+    sector = result.evidence.get("sector")
+    if not sector and not is_us:
+        from stock_scanner.universe import get_stock_sector
+        sector = get_stock_sector(symbol.code)
+    is_leading = result.evidence.get("is_leading_sector", False)
+
+    sector_badge = ""
+    if sector:
+        if is_leading:
+            sector_badge = f" · 업종: <code>{html.escape(sector)}</code> 🔥"
+        else:
+            sector_badge = f" · 업종: <code>{html.escape(sector)}</code>"
+
     lines = [
         f"{icon} <b>[{market_badge} · {header_category}{html.escape(result.strategy)} · {title}]</b>",
-        f'<a href="{html.escape(stock_url(symbol), quote=True)}"><b>{html.escape(symbol.name)} ({html.escape(clean_code)})</b></a>',
-        f"• 시장: <code>{html.escape(symbol.market)}</code> · 등급: <code>{html.escape(result.grade or '-')}</code>{regime_badge}",
-        f"• 기준: <code>{signal_label}</code>",
     ]
+    if is_leading and sector:
+        lines.append(f"🔥 <b>[주도 섹터 프리미엄: {html.escape(sector)}]</b>")
+    lines.extend([
+        f'<a href="{html.escape(stock_url(symbol), quote=True)}"><b>{html.escape(symbol.name)} ({html.escape(clean_code)})</b></a>',
+        f"• 시장: <code>{html.escape(symbol.market)}</code> · 등급: <code>{html.escape(result.grade or '-')}</code>{sector_badge}{regime_badge}",
+        f"• 기준: <code>{signal_label}</code>",
+    ])
     evidence = result.evidence
     if result.stage == "DAILY_WATCH":
         lines.extend([
