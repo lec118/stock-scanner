@@ -13,8 +13,8 @@ from typing import Any, Sequence
 from stock_scanner.indicators import atr, ema, sma
 from stock_scanner.models import Bar, Evaluation, Symbol
 from stock_scanner.strategies.common import (
-    activity_value, bullish_body_share, close_location,
-    nearest_resistance, reward_risk,
+    activity_value, bullish_body_share, check_175m_ma_alignment,
+    close_location, nearest_resistance, reward_risk,
 )
 
 STAGE = "DAILY_COMPRESSION_WATCH"
@@ -76,6 +76,10 @@ def evaluate(
         and signal.high - signal.low <= float(config.get("maximum_signal_range_atr", 1.90)) * volatility
         and (signal.close - float(ema9[-1])) / volatility <= float(config.get("maximum_ema9_extension_atr", 1.5))
     ):
+        return None
+
+    is_175m_aligned = check_175m_ma_alignment(closes)
+    if config.get("require_175m_ma_alignment", False) and not is_175m_aligned:
         return None
 
     signal_value = activity_value(signal)
@@ -214,12 +218,13 @@ def evaluate(
         grade="S" if strong else "A", signal_time=signal.timestamp,
         trigger=signal.close, chase_limit=chase_limit, invalidation=stop,
         nearest_resistance=resistance, rr=rr,
-        reasons=[f"선행 상승 후 {ref_label} 부근 재시험", "거래량 수축을 동반한 지지", "확정 일봉 재점화"],
+        reasons=[f"선행 상승 후 {ref_label} 부근 재시험", "거래량 수축을 동반한 지지", "확정 일봉 재점화"] + (["175분봉 슈퍼 정배열(EMA9>SMA20>EMA50>SMA200) 지지"] if is_175m_aligned else []),
         evidence={
             "daily_basis_date": signal.timestamp.date().isoformat(),
             "daily_close": signal.close,
             "ema9": ema9[-1], "sma20": sma20[-1], "ema50": ema50[-1],
             "atr14": volatility,
+            "is_175m_aligned": is_175m_aligned,
             "reset_date": rows[reset_index].timestamp.date().isoformat(),
             "reset_low": rows[reset_index].low,
             "reset_reference_line": ref_label,

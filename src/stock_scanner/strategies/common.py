@@ -67,3 +67,26 @@ def weakening_sell_pressure(bars: Sequence[Bar], left: int, right: int) -> bool:
     body_weaker = bool(left_bodies and right_bodies and fmean(right_bodies) <= fmean(left_bodies))
     value_weaker = bool(left_values and right_values and fmean(right_values) <= fmean(left_values))
     return body_weaker or value_weaker
+
+
+def check_175m_ma_alignment(closes: Sequence[float]) -> bool:
+    """Validate 175-minute EMA9 > SMA20 > EMA50 > SMA200 alignment via daily equivalence.
+
+    1 KRX session = 390 min = ~2.22857 bars of 175m.
+    175m EMA9   -> Daily EMA(9 / 2.22857)  ~ Daily EMA4
+    175m SMA20  -> Daily SMA(20 / 2.22857) ~ Daily SMA9
+    175m EMA50  -> Daily EMA(50 / 2.22857) ~ Daily EMA23
+    175m SMA200 -> Daily SMA(200 / 2.22857) ~ Daily SMA90 (or window up to len(closes))
+    """
+    if len(closes) < 23:
+        return False
+    from stock_scanner.indicators import ema, sma
+    e4 = ema(closes, 4)
+    s9 = sma(closes, 9)
+    e23 = ema(closes, 23)
+    s90_window = min(90, len(closes))
+    s90 = sma(closes, s90_window)
+    if None in (e4[-1], s9[-1], e23[-1], s90[-1]):
+        return False
+    return bool(float(e4[-1]) > float(s9[-1]) > float(e23[-1]) > float(s90[-1]))
+

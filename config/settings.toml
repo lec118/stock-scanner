@@ -22,6 +22,7 @@ maximum_debt_ratio = 300
 
 [daily_watch]
 enabled = true
+require_175m_ma_alignment = true
 trend_slope_bars = 5
 minimum_pullback_bars = 1
 maximum_pullback_bars = 6
@@ -57,6 +58,7 @@ allow_impulse_breakout = true
 
 [daily_compression]
 enabled = true
+require_175m_ma_alignment = true
 allow_sma20_reset = true
 minimum_compression_bars = 4
 maximum_compression_bars = 18

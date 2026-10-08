@@ -114,17 +114,19 @@ def render_telegram(result: Evaluation) -> str:
     is_leading = bool(sector) and result.evidence.get("is_leading_sector", False)
     sector_badge = f" · 업종: <code>{html.escape(sector)}</code>{' 🔥' if is_leading else ''}" if sector else ""
 
+    evidence = result.evidence
     lines = [
         f"{icon} <b>[{market_badge} · {header_category}{html.escape(result.strategy)} · {title}]</b>",
     ]
     if is_leading:
         lines.append(f"🔥 <b>[주도 섹터 프리미엄: {html.escape(sector)}]</b>")
+    if evidence.get("is_175m_aligned"):
+        lines.append("⚡ <b>[175분봉 슈퍼 정배열] EMA9 > SMA20 > EMA50 > SMA200 확정</b>")
     lines.extend([
         f'<a href="{html.escape(stock_url(symbol), quote=True)}"><b>{html.escape(symbol.name)} ({html.escape(clean_code)})</b></a>',
         f"• 시장: <code>{html.escape(symbol.market)}</code> · 등급: <code>{html.escape(result.grade or '-')}</code>{sector_badge}{regime_badge}",
         f"• 기준: <code>{signal_label}</code>",
     ])
-    evidence = result.evidence
     if result.stage == "DAILY_WATCH":
         lines.extend([
             f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가: <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code>",

@@ -9,6 +9,7 @@ from stock_scanner.models import Bar, Evaluation, Symbol
 from stock_scanner.strategies.common import (
     activity_value as _activity,
     bullish_body_share as _body_share,
+    check_175m_ma_alignment,
     close_location as _close_location,
     nearest_resistance,
     reward_risk,
@@ -95,6 +96,10 @@ def evaluate(
 
     slope_bars = int(config.get("trend_slope_bars", 5))
     if not _rising_daily_trend(signal_index, slope_bars, rows, e9, s20, e50):
+        return None
+
+    is_175m_aligned = check_175m_ma_alignment(closes)
+    if config.get("require_175m_ma_alignment", False) and not is_175m_aligned:
         return None
 
     minimum_pullback = int(config.get("minimum_pullback_bars", 2))
@@ -252,7 +257,7 @@ def evaluate(
             "대량 거래 주도봉의 전고 돌파",
             "2~6거래일 거래량·변동폭 수축",
             "EMA9~SMA20 지지 후 양봉 회복",
-        ],
+        ] + (["175분봉 슈퍼 정배열(EMA9>SMA20>EMA50>SMA200) 지지"] if is_175m_aligned else []),
         evidence={
             "daily_basis_date": signal.timestamp.date().isoformat(),
             "daily_close": signal.close,
@@ -260,6 +265,7 @@ def evaluate(
             "sma20": s20[-1],
             "ema50": e50[-1],
             "atr14": atr_value,
+            "is_175m_aligned": is_175m_aligned,
             "impulse_date": impulse.timestamp.date().isoformat(),
             "impulse_high": impulse.high,
             "impulse_pct": matched["impulse_pct"] * 100,
