@@ -101,7 +101,27 @@ maximum_reset_ema50_gap = 0.040
 max_candle_sma20_gap_pct = 0.120
 max_signal_change_pct = 0.140
 
+[daily_spring]
+enabled = true
+require_175m_ma_alignment = true
+allow_ema50_support = true
+spring_lookback_bars = 4
+maximum_spring_dip_atr = 1.80
+minimum_signal_value_ratio = 1.25
+minimum_signal_body_share = 0.40
+minimum_signal_close_location = 0.50
+stop_atr_buffer = 0.15
+maximum_stop_distance_pct = 0.08
+minimum_rr = 1.50
+maximum_chase_atr = 0.50
+maximum_chase_pct = 0.03
+s_grade_signal_value_ratio = 1.80
+s_grade_maximum_stop_distance_pct = 0.05
+s_grade_minimum_rr = 2.00
 
+[daily_spring_us]
+maximum_stop_distance_pct = 0.10
+minimum_signal_value_ratio = 1.20
 
 [strategy2]
 enabled = false

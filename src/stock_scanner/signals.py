@@ -73,10 +73,12 @@ def render_telegram(result: Evaluation) -> str:
     market_badge = "🇺🇸 미국주식" if is_us else "🇰🇷 국내주식"
 
     horizon_badge = ""
-    if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH"}:
+    if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH", "DAILY_SPRING"}:
         horizon_badge = "⚡ 단기 스윙"
         if result.stage == "DAILY_WATCH":
             title, icon = "일봉 주도봉 눌림", "⚡"
+        elif result.stage == "DAILY_SPRING":
+            title, icon = "와이코프 스프링 반전", "🌪️"
         else:
             reset_line = result.evidence.get("reset_reference_line", "EMA50")
             title, icon = f"일봉 {reset_line} 재점화", "⚡"
@@ -98,7 +100,7 @@ def render_telegram(result: Evaluation) -> str:
         title, icon = "진입 확인", "✅"
 
     clean_code = symbol.code.rsplit(".", 1)[0] if is_us else symbol.code
-    if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH"}:
+    if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH", "DAILY_SPRING"}:
         signal_label = f"{result.signal_time:%Y-%m-%d} (현지 거래일)"
     elif result.stage in {"WEEKLY_WATCH", "WEEKLY_COMPRESSION"}:
         signal_label = f"{result.signal_time:%Y-%m-%d} (주봉 기준)"
@@ -153,6 +155,16 @@ def render_telegram(result: Evaluation) -> str:
             f"• 재점화 거래대금: <code>{_number(evidence.get('signal_value_ratio'))}배</code> · 구조 무효화 거리 <code>{_number(evidence.get('stop_distance_pct'))}%</code>",
             f"• 다음 날 시가: <code>{_number(evidence.get('opening_price'), price_digits, curr_prefix)}</code> · {html.escape(opening_status)}",
             "• 확정된 전일 일봉의 추천 후보이며, 당일 실시간 진입 신호나 자동 주문이 아닙니다.",
+        ])
+    elif result.stage == "DAILY_SPRING":
+        support_line = html.escape(str(evidence.get("support_line", "SMA20")))
+        lines.extend([
+            f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가 <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code>",
+            f"• 스프링 저점: <code>{_number(evidence.get('spring_low'), price_digits, curr_prefix)}</code> (지지선 이탈 개미털기 확인)",
+            f"• 재탈환 지지선: <code>{support_line} ({_number(evidence.get('support_price'), price_digits, curr_prefix)})</code>",
+            f"• 재탈환 거래대금: <code>{_number(evidence.get('signal_value_ratio'))}배 폭발</code> · 구조 손절거리 <code>{_number(evidence.get('stop_distance_pct'))}%</code>",
+            "• 의미: <code>지지선 페이크 이탈 후 대량 거래 수반 지지선 강력 재탈환</code>",
+            "※ 완성된 전일 일봉 기반 추천이며 자동 주문은 실행하지 않습니다.",
         ])
     elif result.stage == "WEEKLY_WATCH":
         lines.extend([

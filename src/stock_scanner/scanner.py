@@ -9,6 +9,7 @@ from stock_scanner.models import Evaluation, Symbol
 from stock_scanner.storage import Store
 from stock_scanner.strategies import (
     daily_compression,
+    daily_spring,
     daily_watch,
     monthly_compression,
     monthly_watch,
@@ -52,8 +53,29 @@ def _select_signal(
     return [chosen]
 
 
-def _select_daily_signal(pullback: Evaluation | None, compression: Evaluation | None) -> list[Evaluation]:
-    return _select_signal(pullback, compression, "#2", "#4")
+def _select_daily_signal(
+    pullback: Evaluation | None,
+    compression: Evaluation | None,
+    spring: Evaluation | None = None,
+) -> list[Evaluation]:
+    if spring is None:
+        return _select_signal(pullback, compression, "#2", "#4")
+    candidates = [e for e in (pullback, spring, compression) if e is not None]
+    if not candidates:
+        return []
+    if len(candidates) == 1:
+        return candidates
+
+    def priority(e: Evaluation) -> tuple[int, int, float]:
+        is_s = 1 if e.grade == "S" else 0
+        strat_weight = 2 if e.stage == "DAILY_WATCH" else 1 if e.stage == "DAILY_SPRING" else 0
+        return (is_s, strat_weight, e.rr or 0.0)
+
+    candidates.sort(key=priority, reverse=True)
+    chosen = candidates[0]
+    other_labels = [e.strategy.split()[0] for e in candidates if e is not chosen]
+    chosen.evidence["also_matched"] = ", ".join(other_labels)
+    return [chosen]
 
 
 def _annotate_opening_gap(result: Evaluation, daily: list, session_date: date) -> None:
@@ -116,9 +138,11 @@ def scan_symbol(
 
     watch_config = settings.get("daily_watch", {})
     compression_config = settings.get("daily_compression", {})
+    spring_config = settings.get("daily_spring", {})
     if is_us:
         watch_config = {**watch_config, **settings.get("daily_watch_us", {})}
         compression_config = {**compression_config, **settings.get("daily_compression_us", {})}
+        spring_config = {**spring_config, **settings.get("daily_spring_us", {})}
     if controlled:
         watch_config = {**watch_config, "minimum_rr": max(
             float(watch_config.get("minimum_rr", 1.5)), controls["trend_min_rr"],
@@ -134,11 +158,23 @@ def scan_symbol(
                 controls["max_comp_atr"],
             ),
         }
+        spring_config = {
+            **spring_config,
+            "minimum_rr": max(
+                float(spring_config.get("minimum_rr", 1.5)), controls.get("trend_min_rr", 1.5),
+            ),
+            "minimum_signal_value_ratio": max(
+                float(spring_config.get("minimum_signal_value_ratio", 1.25)), controls.get("min_vol_ratio", 1.25),
+            ),
+        }
     daily_result = daily_watch.evaluate(symbol, completed_daily, watch_config, session_date)
     compression_result = daily_compression.evaluate(
         symbol, completed_daily, compression_config, session_date,
     )
-    results = _select_daily_signal(daily_result, compression_result)
+    spring_result = daily_spring.evaluate(
+        symbol, completed_daily, spring_config, session_date,
+    )
+    results = _select_daily_signal(daily_result, compression_result, spring_result)
     if regime:
         for result in results:
             result.evidence["market_regime"] = regime
