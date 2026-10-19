@@ -134,9 +134,27 @@ def render_telegram(result: Evaluation) -> str:
         f"• 기준: <code>{signal_label}</code>",
     ])
     if result.stage == "DAILY_MEDIUM_SWING":
+        if evidence.get("sma200") is not None:
+            ma_stack_str = (
+                f"SMA20 {_number(evidence.get('sma20'), price_digits, curr_prefix)} &gt; "
+                f"EMA50 {_number(evidence.get('ema50'), price_digits, curr_prefix)} &gt; "
+                f"SMA200 {_number(evidence.get('sma200'), price_digits, curr_prefix)}"
+            )
+        elif evidence.get("sma100") is not None:
+            ma_stack_str = (
+                f"SMA20 {_number(evidence.get('sma20'), price_digits, curr_prefix)} &gt; "
+                f"EMA50 {_number(evidence.get('ema50'), price_digits, curr_prefix)} &gt; "
+                f"SMA100 {_number(evidence.get('sma100'), price_digits, curr_prefix)}"
+            )
+        else:
+            ma_stack_str = (
+                f"EMA9 {_number(evidence.get('ema9'), price_digits, curr_prefix)} &gt; "
+                f"SMA20 {_number(evidence.get('sma20'), price_digits, curr_prefix)} &gt; "
+                f"EMA50 {_number(evidence.get('ema50'), price_digits, curr_prefix)}"
+            )
         lines.extend([
             f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가: <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code> (당일 <code>+{_number(evidence.get('signal_change_pct'))}%</code>)",
-            f"• 이평선 정배열: <code>SMA20 {_number(evidence.get('sma20'), price_digits, curr_prefix)} &gt; EMA50 {_number(evidence.get('ema50'), price_digits, curr_prefix)} &gt; SMA200 {_number(evidence.get('sma200'), price_digits, curr_prefix)}</code>",
+            f"• 이평선 정배열: <code>{ma_stack_str}</code>",
         ])
         if evidence.get("ignition_date"):
             lines.append(

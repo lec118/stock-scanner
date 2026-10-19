@@ -33,11 +33,14 @@ class ScanBriefingTests(unittest.TestCase):
             messages = []
             sender = SimpleNamespace(send=lambda message: (
                 messages.append(message) or SimpleNamespace(ok=True, detail="")))
+            import io
+            from contextlib import redirect_stdout
             with (patch("stock_scanner.cli.us_provider_from"),
                   patch("stock_scanner.cli.load_symbols", return_value=symbols),
                   patch("stock_scanner.cli.scan_symbol", side_effect=RuntimeError("provider down")),
                   patch("stock_scanner.cli.TelegramSender", return_value=sender),
-                  patch("stock_scanner.cli.env", return_value="test")):
+                  patch("stock_scanner.cli.env", return_value="test"),
+                  redirect_stdout(io.StringIO())):
                 scan_once, store, tracker = make_scan_once(root, settings, market="us")
                 try:
                     self.assertFalse(scan_once())

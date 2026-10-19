@@ -59,7 +59,9 @@ PY
 
 "$python_bin" -m unittest discover -s tests -v
 "$python_bin" -m compileall -q src tests
-"$python_bin" -m stock_scanner.cli refresh-universe --market=all
+if [[ ! -s data/reference/symbols.csv ]] || [[ ! -s data/reference/symbols_us.csv ]]; then
+  "$python_bin" -m stock_scanner.cli refresh-universe --market=all
+fi
 STOCK_SCANNER_SERVICE="$scanner_service" bash scripts/install_systemd.sh
 
 echo

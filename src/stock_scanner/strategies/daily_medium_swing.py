@@ -7,7 +7,6 @@ Ignition -> Dried-Volume Pullback -> Reclaim), `sma100_bounce.py` / `w_family.py
 """
 from __future__ import annotations
 
-import math
 from datetime import date
 from statistics import median
 from typing import Any, Sequence
@@ -20,6 +19,7 @@ from stock_scanner.strategies.common import (
     check_175m_ma_alignment,
     close_location,
     nearest_resistance,
+    optional_fraction,
     reward_risk,
     upper_wick_ratio,
 )
@@ -29,6 +29,7 @@ STAGE = "DAILY_MEDIUM_SWING"
 
 def _find_dried_turnup(
     rows: Sequence[Bar],
+    act_values: Sequence[float],
     ema9: Sequence[float | None],
     sma20: Sequence[float | None],
     config: dict[str, Any],
@@ -40,24 +41,25 @@ def _find_dried_turnup(
     signal = rows[-1]
     s9 = float(ema9[-1]) if ema9[-1] is not None else None
     s20 = float(sma20[-1]) if sma20[-1] is not None else None
-    if s9 is None or s20 is None:
-        return None
-
-    if not (signal.close > s9 and signal.close >= s20 * 0.985):
+    if s9 is None or s20 is None or not (signal.close > s9 and signal.close >= s20 * 0.985):
         return None
 
     min_pb_bars = int(config.get("minimum_pullback_bars", 1))
     max_pb_bars = int(config.get("maximum_pullback_bars", 12))
-    min_ign_body = float(config.get("minimum_ignition_body_pct", 0.035))
+    if not (1 <= min_pb_bars <= max_pb_bars <= 25):
+        return None
+
+    min_ign_body = float(optional_fraction(config, "minimum_ignition_body_pct", 0.035) or 0.035)
     min_ign_val_ratio = float(config.get("minimum_ignition_value_ratio", 1.8))
-    max_vol_dry = float(config.get("max_vol_dry_ratio", 0.50))
-    max_prev_dry = float(config.get("max_prev_bar_dry_ratio", 0.65))
-    ign_hold_ratio = float(config.get("ignition_low_hold_ratio", 0.97))
+    max_vol_dry = float(optional_fraction(config, "max_vol_dry_ratio", 0.50) or 0.50)
+    max_prev_dry = float(optional_fraction(config, "max_prev_bar_dry_ratio", 0.65) or 0.65)
+    ign_hold_ratio = float(optional_fraction(config, "ignition_low_hold_ratio", 0.97, min_val=0.80, max_val=1.05) or 0.97)
 
     n = len(rows)
     start_offset = max(2, min_pb_bars + 1)
     end_offset = min(max_pb_bars + 1, n - 21)
 
+    candidates: list[dict[str, Any]] = []
     for offset in range(start_offset, end_offset + 1):
         ign_idx = n - 1 - offset
         ign = rows[ign_idx]
@@ -70,34 +72,33 @@ def _find_dried_turnup(
         if max(ign_body_pct, ign_chg_pct) < min_ign_body:
             continue
 
-        prior_slice = rows[max(0, ign_idx - 20):ign_idx]
-        if len(prior_slice) < 5:
+        prior_vals = act_values[max(0, ign_idx - 20):ign_idx]
+        if len(prior_vals) < 5 or min(prior_vals) <= 0:
             continue
-        prior_vals = [activity_value(b) for b in prior_slice]
-        if min(prior_vals) <= 0:
-            continue
-        ign_val = activity_value(ign)
+        ign_val = act_values[ign_idx]
         ign_val_ratio = ign_val / median(prior_vals)
         if ign_val_ratio < min_ign_val_ratio:
             continue
 
         pb_bars = rows[ign_idx + 1:-1]
+        pb_vals = act_values[ign_idx + 1:-1]
         if len(pb_bars) < min_pb_bars:
             continue
 
-        pb_vals = [activity_value(b) for b in pb_bars]
+        # Ensure pullback stayed within a consolidation envelope and didn't already break out
+        if max(b.close for b in pb_bars) > ign.high * 1.03:
+            continue
+
         min_dry_ratio = min(pb_vals) / ign_val if ign_val > 0 else 1.0
-        prev_dry_ratio = activity_value(rows[-2]) / ign_val if ign_val > 0 else 1.0
+        prev_dry_ratio = act_values[-2] / ign_val if ign_val > 0 else 1.0
         if min_dry_ratio > max_vol_dry or prev_dry_ratio > max_prev_dry:
             continue
 
         pb_low = min(b.low for b in pb_bars)
-        if pb_low < ign.low * ign_hold_ratio:
-            continue
-        if signal.low < pb_low * 0.995:
+        if pb_low < ign.low * ign_hold_ratio or signal.low < pb_low * 0.995:
             continue
 
-        return {
+        candidates.append({
             "pattern_type": "DRIED_TURNUP",
             "pattern_label": "수급건조 첫 턴업",
             "ignition_date": ign.timestamp.date().isoformat(),
@@ -110,13 +111,16 @@ def _find_dried_turnup(
             "vol_dry_ratio": round(min_dry_ratio, 3),
             "prev_bar_dry_ratio": round(prev_dry_ratio, 3),
             "structural_low": min(signal.low, rows[-2].low, pb_low),
-        }
+        })
 
-    return None
+    if not candidates:
+        return None
+    return min(candidates, key=lambda c: c["vol_dry_ratio"])
 
 
 def _find_higher_low_w(
     rows: Sequence[Bar],
+    act_values: Sequence[float],
     ema9: Sequence[float | None],
     sma20: Sequence[float | None],
     ema50: Sequence[float | None],
@@ -133,34 +137,34 @@ def _find_higher_low_w(
         return None
 
     n = len(rows)
-    r_candidates = range(max(5, n - 3), n)
-    r_idx = min(r_candidates, key=lambda k: rows[k].low)
+    r_idx = min(range(max(5, n - 3), n), key=lambda k: rows[k].low)
     r_low = rows[r_idx].low
-    r_val = activity_value(rows[r_idx])
+    r_val = act_values[r_idx]
 
     s20_r = float(sma20[r_idx]) if sma20[r_idx] is not None else None
     e50_r = float(ema50[r_idx]) if ema50[r_idx] is not None else None
-    min_sup_ratio = float(config.get("min_w_support_ratio", 0.965))
-    max_sup_ratio = float(config.get("max_w_support_ratio", 1.035))
+    min_sup_ratio = float(optional_fraction(config, "min_w_support_ratio", 0.965, min_val=0.85, max_val=1.05) or 0.965)
+    max_sup_ratio = float(optional_fraction(config, "max_w_support_ratio", 1.035, min_val=0.95, max_val=1.15) or 1.035)
 
     support_label = None
     support_price = None
     if s20_r is not None and min_sup_ratio <= r_low / s20_r <= max_sup_ratio:
-        support_label = "SMA20"
-        support_price = s20_r
+        support_label, support_price = "SMA20", s20_r
     elif e50_r is not None and min_sup_ratio <= r_low / e50_r <= max_sup_ratio:
-        support_label = "EMA50"
-        support_price = e50_r
+        support_label, support_price = "EMA50", e50_r
 
     if support_label is None or support_price is None:
         return None
 
     min_span = int(config.get("min_w_span_bars", 5))
     max_span = int(config.get("max_w_span_bars", 28))
-    min_hl_pct = float(config.get("min_higher_low_pct", -0.005))
-    max_hl_pct = float(config.get("max_higher_low_pct", 0.060))
-    min_crest_pct = float(config.get("min_crest_height_pct", 0.040))
-    max_r_vol_ratio = float(config.get("max_right_trough_vol_ratio", 0.85))
+    if not (3 <= min_span <= max_span <= 50):
+        return None
+
+    min_hl_pct = float(optional_fraction(config, "min_higher_low_pct", -0.005, min_val=-0.10, max_val=0.20) or -0.005)
+    max_hl_pct = float(optional_fraction(config, "max_higher_low_pct", 0.060, min_val=-0.05, max_val=0.25) or 0.060)
+    min_crest_pct = float(optional_fraction(config, "min_crest_height_pct", 0.040) or 0.040)
+    max_r_vol_ratio = float(optional_fraction(config, "max_right_trough_vol_ratio", 0.85) or 0.85)
 
     search_start = max(2, r_idx - max_span)
     search_end = r_idx - min_span
@@ -184,7 +188,7 @@ def _find_higher_low_w(
         if crest_pct < min_crest_pct:
             continue
 
-        l_val = activity_value(rows[l_idx])
+        l_val = act_values[l_idx]
         if l_val <= 0:
             continue
         r_vol_ratio = r_val / l_val
@@ -220,6 +224,22 @@ def evaluate(
 
     rows = [row for row in daily if row.is_complete and row.timestamp.date() < session_date]
     if len(rows) < 80:
+        return None
+
+    try:
+        min_body_share = float(optional_fraction(config, "minimum_signal_body_share", 0.35) or 0.35)
+        min_close_loc = float(optional_fraction(config, "minimum_signal_close_location", 0.58) or 0.58)
+        max_upper_wick = float(optional_fraction(config, "maximum_upper_wick_ratio", 0.35) or 0.35)
+        min_chg = float(optional_fraction(config, "min_signal_change_pct", 0.003) or 0.003)
+        max_chg = float(optional_fraction(config, "max_signal_change_pct", 0.065) or 0.065)
+        max_sma20_gap = float(optional_fraction(config, "max_candle_sma20_gap_pct", 0.10) or 0.10)
+        max_ema50_gap = float(optional_fraction(config, "max_ema50_extension_pct", 0.20) or 0.20)
+        max_stop_pct = float(optional_fraction(config, "maximum_stop_distance_pct", 0.065) or 0.065)
+        tp1_pct = float(optional_fraction(config, "tp1_pct", 0.02) or 0.02)
+        bep_offset_pct = float(optional_fraction(config, "bep_offset_pct", 0.003) or 0.003)
+        if min_chg > max_chg:
+            return None
+    except (TypeError, ValueError, OverflowError):
         return None
 
     closes = [row.close for row in rows]
@@ -271,34 +291,35 @@ def evaluate(
     # 2. Signal Candle Quality & Anti-Chasing Gate
     if not (
         signal.close > signal.open
-        and bullish_body_share(signal) >= float(config.get("minimum_signal_body_share", 0.35))
-        and close_location(signal) >= float(config.get("minimum_signal_close_location", 0.58))
-        and upper_wick_ratio(signal) <= float(config.get("maximum_upper_wick_ratio", 0.35))
+        and bullish_body_share(signal) >= min_body_share
+        and close_location(signal) >= min_close_loc
+        and upper_wick_ratio(signal) <= max_upper_wick
     ):
         return None
 
     signal_change_pct = (signal.close - prev.close) / prev.close if prev.close > 0 else 0.0
-    min_chg = float(config.get("min_signal_change_pct", 0.003))
-    max_chg = float(config.get("max_signal_change_pct", 0.065))
     if not (min_chg <= signal_change_pct <= max_chg):
         return None
 
     candle_sma20_gap = (signal.close - s20) / s20
     candle_ema50_gap = (signal.close - e50) / e50
-    if candle_sma20_gap > float(config.get("max_candle_sma20_gap_pct", 0.10)):
-        return None
-    if candle_ema50_gap > float(config.get("max_ema50_extension_pct", 0.20)):
+    if candle_sma20_gap > max_sma20_gap or candle_ema50_gap > max_ema50_gap:
         return None
 
-    signal_value = activity_value(signal)
-    baseline_values = [activity_value(row) for row in rows[-21:-1]]
+    act_values = [activity_value(row) for row in rows]
+    signal_value = act_values[-1]
+    baseline_values = act_values[-21:-1]
     if signal_value <= 0 or min(baseline_values) <= 0:
         return None
     volume_ratio = signal_value / median(baseline_values)
 
     # 3. Pattern Detection (Pattern A: Dried Turn-Up, Pattern B: Higher-Low W)
-    dried_match = _find_dried_turnup(rows, ema9, sma20, config)
-    w_match = _find_higher_low_w(rows, ema9, sma20, ema50, config)
+    try:
+        dried_match = _find_dried_turnup(rows, act_values, ema9, sma20, config)
+        w_match = _find_higher_low_w(rows, act_values, ema9, sma20, ema50, config)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
     if dried_match is None and w_match is None:
         return None
 
@@ -308,7 +329,6 @@ def evaluate(
 
     # 4. Stop-Loss & 2-Step Break-Even Ratchet Targets
     stop_buffer_atr = float(config.get("stop_buffer_atr", 0.10))
-    max_stop_pct = float(config.get("maximum_stop_distance_pct", 0.065))
     structural_stop = float(chosen["structural_low"]) - stop_buffer_atr * volatility
     tight_stop = min(signal.low, prev.low) * 0.992
 
@@ -337,8 +357,6 @@ def evaluate(
         signal.close * (1.0 + float(config.get("maximum_chase_pct", 0.025))),
     )
 
-    tp1_pct = float(config.get("tp1_pct", 0.02))
-    bep_offset_pct = float(config.get("bep_offset_pct", 0.003))
     tp1_price = round(signal.close * (1.0 + tp1_pct), 2)
     bep_price = round(signal.close * (1.0 + bep_offset_pct), 2)
 
@@ -352,7 +370,7 @@ def evaluate(
         )
     )
 
-    if both_matched:
+    if both_matched and dried_match is not None and w_match is not None:
         strategy_name = "#5 일봉 중기 수급건조·쌍바닥 턴업"
         reasons = [
             f"선행 장대양봉 후 거래량 건조({dried_match['vol_dry_ratio']:.0%}) 눌림목 지지",

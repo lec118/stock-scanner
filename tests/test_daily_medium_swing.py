@@ -239,10 +239,13 @@ class DailyMediumSwingTests(unittest.TestCase):
                 "daily_medium_swing": {"enabled": True},
                 "telegram": {"enabled": False, "candidate_alerts": True},
             }
+            import io
+            from contextlib import redirect_stdout
             with (
                 patch("stock_scanner.cli.provider_from", return_value=MockProvider()),
                 patch("stock_scanner.cli.load_symbols", return_value=[symbol]),
                 patch("stock_scanner.cli.datetime") as mock_dt,
+                redirect_stdout(io.StringIO()),
             ):
                 mock_dt.now.return_value = simulated_now
                 symbols_path = root / "data/reference/symbols.csv"
@@ -260,6 +263,18 @@ class DailyMediumSwingTests(unittest.TestCase):
                 finally:
                     tracker.close()
                     store.close()
+
+    def test_invalid_config_fails_closed(self):
+        bars = dried_turnup_fixture_bars()
+        sym = Symbol("457190", "이수스페셜티케미컬", "KOSPI")
+        session_dt = bars[-1].timestamp.date() + timedelta(days=1)
+        # Boolean or inverted min/max range must fail closed (return None)
+        self.assertIsNone(daily_medium_swing.evaluate(
+            sym, bars, {"enabled": True, "max_vol_dry_ratio": True}, session_dt,
+        ))
+        self.assertIsNone(daily_medium_swing.evaluate(
+            sym, bars, {"enabled": True, "min_signal_change_pct": 0.08, "max_signal_change_pct": 0.02}, session_dt,
+        ))
 
 
 if __name__ == "__main__":

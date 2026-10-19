@@ -1,9 +1,26 @@
 from __future__ import annotations
 
+import math
 from statistics import fmean
-from typing import Sequence
+from typing import Any, Sequence
 
 from stock_scanner.models import Bar
+
+
+def optional_fraction(
+    config: dict[str, Any], key: str, default: float | None = None,
+    *, min_val: float = 0.0, max_val: float = 1.0,
+) -> float | None:
+    """Return a validated finite float within [min_val, max_val], rejecting booleans/NaN."""
+    value = config.get(key, default)
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid {key}")
+    result = float(value)
+    if not math.isfinite(result) or not (min_val <= result <= max_val):
+        raise ValueError(f"Invalid {key}")
+    return result
 
 
 def activity_value(row: Bar) -> float:

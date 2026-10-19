@@ -22,22 +22,13 @@ from stock_scanner.strategies import (
 from stock_scanner.universe import get_stock_sector
 
 
-def _leading_sector_names(settings: dict[str, Any]) -> set[str]:
-    """Today's leading industries from the (fresh, validated) regime state, if any."""
-    state = settings.get("_regime_state")
-    names = state.get("leading_sector_names") if isinstance(state, dict) else None
-    return {name for name in names if isinstance(name, str)} if isinstance(names, list) else set()
-
-
-def _annotate_sector(results: list[Evaluation], symbol: Symbol, leading: set[str]) -> None:
-    """Soft badge only: a leading sector never adds or removes a recommendation."""
+def _annotate_sector(results: list[Evaluation], symbol: Symbol) -> None:
+    """Attach KRX/US sector metadata to evaluation evidence."""
     sector = get_stock_sector(symbol.code)
     if not sector:
         return
     for result in results:
         result.evidence["sector"] = sector
-        if sector in leading:
-            result.evidence["is_leading_sector"] = True
 
 
 def _select_signal(
@@ -68,7 +59,8 @@ def _select_daily_signal(
     if len(candidates) == 1:
         return candidates
 
-    def priority(e: Evaluation) -> tuple[int, int, float]:
+    def priority(e: Evaluation) -> tuple[int, int, int, float]:
+        is_med = 1 if e.stage == "DAILY_MEDIUM_SWING" else 0
         is_s = 1 if e.grade == "S" else 0
         if e.stage == "DAILY_MEDIUM_SWING":
             strat_weight = 3
@@ -78,7 +70,7 @@ def _select_daily_signal(
             strat_weight = 1
         else:
             strat_weight = 0
-        return (is_s, strat_weight, e.rr or 0.0)
+        return (is_med, is_s, strat_weight, e.rr or 0.0)
 
     candidates.sort(key=priority, reverse=True)
     chosen = candidates[0]
@@ -125,6 +117,7 @@ def _record_results(
         store.record_evaluation(result)
     return results
 
+
 def scan_symbol(
     symbol: Symbol, provider: Any, store: Store,
     settings: dict[str, Any], session_date: date,
@@ -143,15 +136,6 @@ def scan_symbol(
     if recent_daily_values and sum(recent_daily_values) / len(recent_daily_values) < minimum_value:
         return []
     store.upsert_bars(daily)
-    governor_config = settings.get("ai_governor", {})
-    regime_state = settings.get("_regime_state") if governor_config.get("enabled", False) else None
-    controlled = isinstance(regime_state, dict) and regime_state.get("control_enabled") is True
-    regime = regime_state["regime"] if controlled else None
-    controls = regime_state["dynamic_params"] if controlled else {}
-    if controls.get("allow_new_entries") is False:
-        return []
-    if regime == "BEAR" and governor_config.get("bear_market_action", "block") == "block":
-        return []
 
     watch_config = settings.get("daily_watch", {})
     compression_config = settings.get("daily_compression", {})
@@ -162,37 +146,7 @@ def scan_symbol(
         compression_config = {**compression_config, **settings.get("daily_compression_us", {})}
         spring_config = {**spring_config, **settings.get("daily_spring_us", {})}
         medium_swing_config = {**medium_swing_config, **settings.get("daily_medium_swing_us", {})}
-    if controlled:
-        watch_config = {**watch_config, "minimum_rr": max(
-            float(watch_config.get("minimum_rr", 1.5)), controls["trend_min_rr"],
-        )}
-        compression_config = {
-            **compression_config,
-            "minimum_signal_value_ratio": max(
-                float(compression_config.get("minimum_signal_value_ratio", 1.8)),
-                controls["min_vol_ratio"],
-            ),
-            "maximum_compression_range_atr": min(
-                float(compression_config.get("maximum_compression_range_atr", 3.5)),
-                controls["max_comp_atr"],
-            ),
-        }
-        spring_config = {
-            **spring_config,
-            "minimum_rr": max(
-                float(spring_config.get("minimum_rr", 1.5)), controls.get("trend_min_rr", 1.5),
-            ),
-            "minimum_signal_value_ratio": max(
-                float(spring_config.get("minimum_signal_value_ratio", 1.25)), controls.get("min_vol_ratio", 1.25),
-            ),
-        }
-        medium_swing_config = {
-            **medium_swing_config,
-            "minimum_visible_rr": max(
-                float(medium_swing_config.get("minimum_visible_rr", 1.2)),
-                controls.get("trend_min_rr", 1.2) - 0.3,
-            ),
-        }
+
     daily_result = daily_watch.evaluate(symbol, completed_daily, watch_config, session_date)
     compression_result = daily_compression.evaluate(
         symbol, completed_daily, compression_config, session_date,
@@ -206,15 +160,7 @@ def scan_symbol(
     results = _select_daily_signal(
         daily_result, compression_result, spring_result, medium_swing_result,
     )
-    if regime:
-        for result in results:
-            result.evidence["market_regime"] = regime
-    _annotate_sector(results, symbol, _leading_sector_names(settings))
-    if regime == "CHOP" and (
-        controls["only_s_grade_in_chop"]
-        or governor_config.get("chop_market_filter") == "s_grade_only"
-    ):
-        results = [result for result in results if result.grade == "S"]
+    _annotate_sector(results, symbol)
     if results and results[0] is compression_result:
         _annotate_opening_gap(compression_result, daily, session_date)
 
@@ -300,7 +246,7 @@ def scan_weekly_symbol(
     w4_res = weekly_compression.evaluate(symbol, completed_weekly, compression_config, session_date)
 
     results = _select_signal(w1_res, w4_res, "#1", "#4")
-    _annotate_sector(results, symbol, _leading_sector_names(settings))
+    _annotate_sector(results, symbol)
     for r in results:
         store.record_evaluation(r)
     return results
@@ -327,14 +273,11 @@ def scan_monthly_symbol(
 
     store.upsert_bars(completed_monthly)
 
-    watch_config = settings.get("monthly_watch", {})
-    compression_config = settings.get("monthly_compression", {})
-
     m1_res = monthly_watch.evaluate(symbol, completed_monthly, watch_config, session_date)
     m4_res = monthly_compression.evaluate(symbol, completed_monthly, compression_config, session_date)
 
     results = _select_signal(m1_res, m4_res, "#1", "#4")
-    _annotate_sector(results, symbol, _leading_sector_names(settings))
+    _annotate_sector(results, symbol)
     for r in results:
         store.record_evaluation(r)
     return results

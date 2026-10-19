@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from stock_scanner.indicators import ema as _ema
 from stock_scanner.models import Bar, Evaluation, Symbol
 
 KST = timezone(timedelta(hours=9), name="KST")
@@ -50,24 +51,15 @@ CREATE TABLE IF NOT EXISTS paper_trades (
 
 
 def calculate_ema(values: list[float], period: int = 9) -> list[float]:
-    """Calculate Exponential Moving Average (EMA) for given series using standard multiplier."""
+    """Calculate Exponential Moving Average (EMA) delegating to shared indicators.ema."""
     if not values:
         return []
-    if len(values) < period:
-        out = []
-        running_sum = 0.0
-        for i, val in enumerate(values, 1):
-            running_sum += val
-            out.append(running_sum / i)
-        return out
-
-    multiplier = 2.0 / (period + 1.0)
-    sma_first = sum(values[:period]) / period
-    out = [sma_first] * period
-    curr_ema = sma_first
-    for val in values[period:]:
-        curr_ema = (val * multiplier) + (curr_ema * (1.0 - multiplier))
-        out.append(curr_ema)
+    raw = _ema(values, period)
+    running = 0.0
+    out: list[float] = []
+    for idx, val in enumerate(values):
+        running += val
+        out.append(float(raw[idx]) if raw[idx] is not None else running / (idx + 1))
     return out
 
 

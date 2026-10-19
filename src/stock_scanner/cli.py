@@ -100,10 +100,6 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
         sender = TelegramSender(env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID"))
 
     def scan_once() -> bool:
-        if settings.get("ai_governor", {}).get("enabled", False):
-            from stock_scanner.ai_governor import load_current_regime_state
-            settings["_regime_state"] = load_current_regime_state(root)
-
         symbols = load_symbols(symbols_path) if symbols_path.exists() else []
         funnel = {
             "market": market_tag,
@@ -217,25 +213,6 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
         return 0 if all_success else 1
 
     jobs: list[DailyJob] = []
-    gov_config = settings.get("ai_governor", {})
-    if gov_config.get("enabled", False):
-        from stock_scanner.ai_governor import run_governor_cycle
-
-        def run_briefing() -> bool:
-            try:
-                run_governor_cycle(root, send_alert=True, model_name=gov_config.get("model", "gpt-4o"))
-                return True
-            except Exception as exc:
-                print(f"[Scheduler] AI Briefing error: {exc}")
-                return False
-
-        jobs.append(DailyJob(
-            name="AI_BRIEFING", scan_once=run_briefing,
-            hour=int(gov_config.get("briefing_hour", 8)),
-            minute=int(gov_config.get("briefing_minute", 50)),
-            weekdays=frozenset({0, 1, 2, 3, 4}),
-        ))
-
     resources = []
     try:
         for market in markets:
@@ -404,16 +381,6 @@ def command_status(root: Path, settings: dict) -> int:
     return 0
 
 
-def command_ai_briefing(args: argparse.Namespace, root: Path, settings: dict) -> int:
-    from stock_scanner.ai_governor import run_governor_cycle
-
-    model = getattr(args, "model", None) or settings.get("ai_governor", {}).get("model", "gpt-4o")
-    send_alert = not getattr(args, "no_telegram", False)
-    res = run_governor_cycle(root, send_alert=send_alert, model_name=model)
-    print(json.dumps(res, ensure_ascii=False, indent=2))
-    return 0
-
-
 def command_tracker(args: argparse.Namespace, root: Path, settings: dict) -> int:
     from stock_scanner.tracker import PerformanceTracker
 
@@ -436,7 +403,7 @@ def command_tracker(args: argparse.Namespace, root: Path, settings: dict) -> int
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
-        description="KRX & US completed-daily #2/#4 recommender (no trading)"
+        description="KRX & US completed-daily medium-term swing recommender (no trading)"
     )
     result.add_argument("--config", default="config/settings.toml")
     commands = result.add_subparsers(dest="command", required=True)
@@ -446,7 +413,7 @@ def parser() -> argparse.ArgumentParser:
     sync.add_argument("--code")
     run = commands.add_parser("run", help="scan and optionally send alerts")
     run.add_argument("--market", choices=["krx", "us", "all"], default="all", help="target market (krx, us, or all)")
-    run.add_argument("--timeframe", choices=["daily", "weekly", "monthly", "all"], default="daily", help="scan timeframe: daily (short), weekly (mid), monthly (long), or all")
+    run.add_argument("--timeframe", choices=["daily", "weekly", "monthly", "all"], default="daily", help="scan timeframe: daily, weekly, monthly, or all")
     run.add_argument("--once", action="store_true")
     imported = commands.add_parser("import-csv", help="import verified historical bars")
     imported.add_argument("path")
@@ -455,9 +422,6 @@ def parser() -> argparse.ArgumentParser:
     refresh = commands.add_parser("refresh-universe", help="refresh liquid common stocks with financial health checks")
     refresh.add_argument("--market", choices=["krx", "us", "all"], default="all", help="target market (krx, us, or all)")
     refresh.add_argument("--limit-per-market", type=int)
-    briefing = commands.add_parser("ai-briefing", help="evaluate market regime and send morning briefing")
-    briefing.add_argument("--no-telegram", action="store_true", help="do not send Telegram message")
-    briefing.add_argument("--model", default=None, help="OpenAI model override (e.g. gpt-4o, gpt-4o-mini)")
     tr_parser = commands.add_parser("tracker", help="view paper trading performance and PnL logs")
     tr_parser.add_argument("--telegram", action="store_true", help="send tracker report to Telegram")
     commands.add_parser("status")
@@ -479,8 +443,6 @@ def main() -> None:
         code = command_import(args, root, settings)
     elif args.command == "refresh-universe":
         code = command_refresh_universe(args, root, settings)
-    elif args.command == "ai-briefing":
-        code = command_ai_briefing(args, root, settings)
     elif args.command == "tracker":
         code = command_tracker(args, root, settings)
     else:

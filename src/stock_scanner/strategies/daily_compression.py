@@ -14,23 +14,10 @@ from stock_scanner.indicators import atr, ema, sma
 from stock_scanner.models import Bar, Evaluation, Symbol
 from stock_scanner.strategies.common import (
     activity_value, bullish_body_share, check_175m_ma_alignment,
-    close_location, nearest_resistance, reward_risk,
+    close_location, nearest_resistance, optional_fraction, reward_risk,
 )
 
 STAGE = "DAILY_COMPRESSION_WATCH"
-
-
-def _optional_fraction(config: dict[str, Any], key: str) -> float | None:
-    """Return a configured fraction, rejecting malformed or non-finite limits."""
-    value = config.get(key)
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        raise ValueError(f"Invalid {key}")
-    result = float(value)
-    if not math.isfinite(result) or not 0 <= result <= 1:
-        raise ValueError(f"Invalid {key}")
-    return result
 
 
 def evaluate(
@@ -44,10 +31,10 @@ def evaluate(
         return None
 
     try:
-        max_candle_gap = _optional_fraction(config, "max_candle_sma20_gap_pct")
-        min_signal_change = _optional_fraction(config, "min_signal_change_pct")
-        max_signal_change = _optional_fraction(config, "max_signal_change_pct")
-        max_vol_dry = _optional_fraction(config, "max_vol_dry_ratio")
+        max_candle_gap = optional_fraction(config, "max_candle_sma20_gap_pct")
+        min_signal_change = optional_fraction(config, "min_signal_change_pct")
+        max_signal_change = optional_fraction(config, "max_signal_change_pct")
+        max_vol_dry = optional_fraction(config, "max_vol_dry_ratio")
         min_consec_bull = config.get("min_consec_bull_bars", 0)
         if type(min_consec_bull) is not int:
             return None

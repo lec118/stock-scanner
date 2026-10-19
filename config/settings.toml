@@ -22,7 +22,7 @@ limit_per_market = 120
 maximum_debt_ratio = 300
 
 [daily_watch]
-enabled = true
+enabled = false
 require_175m_ma_alignment = true
 trend_slope_bars = 5
 minimum_pullback_bars = 1
@@ -58,7 +58,7 @@ allow_impulse_breakout = true
 
 
 [daily_compression]
-enabled = true
+enabled = false
 require_175m_ma_alignment = true
 allow_sma20_reset = true
 minimum_compression_bars = 4
@@ -103,7 +103,7 @@ max_candle_sma20_gap_pct = 0.120
 max_signal_change_pct = 0.140
 
 [daily_spring]
-enabled = true
+enabled = false
 require_175m_ma_alignment = true
 allow_ema50_support = true
 spring_lookback_bars = 4
@@ -225,14 +225,6 @@ allow_estimated_intraday_value = false
 request_timeout_seconds = 12
 minimum_request_interval_seconds = 0.10
 user_agent = "Mozilla/5.0 KRXStockScanner/0.1"
-
-[ai_governor]
-enabled = true
-model = "gpt-4o"
-briefing_hour = 8
-briefing_minute = 50
-bear_market_action = "block"
-chop_market_filter = "s_grade_only"
 
 [weekly_watch]
 enabled = true
