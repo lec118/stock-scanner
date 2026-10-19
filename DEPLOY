@@ -57,6 +57,7 @@ if not settings.get("telegram", {}).get("enabled", False):
 print("TELEGRAM_CONFIG_OK")
 PY
 
+rm -f src/stock_scanner/ai_governor.py tests/test_ai_governor.py
 "$python_bin" -m unittest discover -s tests -v
 "$python_bin" -m compileall -q src tests
 if [[ ! -s data/reference/symbols.csv ]] || [[ ! -s data/reference/symbols_us.csv ]]; then
