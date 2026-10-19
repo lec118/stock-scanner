@@ -1,0 +1,426 @@
+"""Daily #5: Medium-Term Swing Track (Dried-Up Pullback Turn-Up & Higher-Low W).
+
+Transplanted from T-Bot's `role_ema50_breakout_long.py` (#7 3-Step Sequence:
+Ignition -> Dried-Volume Pullback -> Reclaim), `sma100_bounce.py` / `w_family.py`
+(Higher-Low W double bottom on rising MA support), and `role_portfolio.py`
+(2-Step Break-Even Ratchet: +2.0% 50% partial TP -> +0.3% BEP stop -> SMA20 runner).
+"""
+from __future__ import annotations
+
+import math
+from datetime import date
+from statistics import median
+from typing import Any, Sequence
+
+from stock_scanner.indicators import atr, ema, sma
+from stock_scanner.models import Bar, Evaluation, Symbol
+from stock_scanner.strategies.common import (
+    activity_value,
+    bullish_body_share,
+    check_175m_ma_alignment,
+    close_location,
+    nearest_resistance,
+    reward_risk,
+    upper_wick_ratio,
+)
+
+STAGE = "DAILY_MEDIUM_SWING"
+
+
+def _find_dried_turnup(
+    rows: Sequence[Bar],
+    ema9: Sequence[float | None],
+    sma20: Sequence[float | None],
+    config: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Detect Pattern A: Ignition Spike -> Volume Dry-Up Pullback -> First Reclaim."""
+    if not config.get("enable_dried_turnup", True):
+        return None
+
+    signal = rows[-1]
+    s9 = float(ema9[-1]) if ema9[-1] is not None else None
+    s20 = float(sma20[-1]) if sma20[-1] is not None else None
+    if s9 is None or s20 is None:
+        return None
+
+    if not (signal.close > s9 and signal.close >= s20 * 0.985):
+        return None
+
+    min_pb_bars = int(config.get("minimum_pullback_bars", 1))
+    max_pb_bars = int(config.get("maximum_pullback_bars", 12))
+    min_ign_body = float(config.get("minimum_ignition_body_pct", 0.035))
+    min_ign_val_ratio = float(config.get("minimum_ignition_value_ratio", 1.8))
+    max_vol_dry = float(config.get("max_vol_dry_ratio", 0.50))
+    max_prev_dry = float(config.get("max_prev_bar_dry_ratio", 0.65))
+    ign_hold_ratio = float(config.get("ignition_low_hold_ratio", 0.97))
+
+    n = len(rows)
+    start_offset = max(2, min_pb_bars + 1)
+    end_offset = min(max_pb_bars + 1, n - 21)
+
+    for offset in range(start_offset, end_offset + 1):
+        ign_idx = n - 1 - offset
+        ign = rows[ign_idx]
+        if ign.open <= 0 or ign.close <= ign.open:
+            continue
+
+        prev_c = rows[ign_idx - 1].close if ign_idx >= 1 else ign.open
+        ign_body_pct = (ign.close - ign.open) / ign.open
+        ign_chg_pct = (ign.close - prev_c) / prev_c if prev_c > 0 else ign_body_pct
+        if max(ign_body_pct, ign_chg_pct) < min_ign_body:
+            continue
+
+        prior_slice = rows[max(0, ign_idx - 20):ign_idx]
+        if len(prior_slice) < 5:
+            continue
+        prior_vals = [activity_value(b) for b in prior_slice]
+        if min(prior_vals) <= 0:
+            continue
+        ign_val = activity_value(ign)
+        ign_val_ratio = ign_val / median(prior_vals)
+        if ign_val_ratio < min_ign_val_ratio:
+            continue
+
+        pb_bars = rows[ign_idx + 1:-1]
+        if len(pb_bars) < min_pb_bars:
+            continue
+
+        pb_vals = [activity_value(b) for b in pb_bars]
+        min_dry_ratio = min(pb_vals) / ign_val if ign_val > 0 else 1.0
+        prev_dry_ratio = activity_value(rows[-2]) / ign_val if ign_val > 0 else 1.0
+        if min_dry_ratio > max_vol_dry or prev_dry_ratio > max_prev_dry:
+            continue
+
+        pb_low = min(b.low for b in pb_bars)
+        if pb_low < ign.low * ign_hold_ratio:
+            continue
+        if signal.low < pb_low * 0.995:
+            continue
+
+        return {
+            "pattern_type": "DRIED_TURNUP",
+            "pattern_label": "수급건조 첫 턴업",
+            "ignition_date": ign.timestamp.date().isoformat(),
+            "ignition_close": ign.close,
+            "ignition_low": ign.low,
+            "ignition_change_pct": round(max(ign_body_pct, ign_chg_pct) * 100, 2),
+            "ignition_value_ratio": round(ign_val_ratio, 2),
+            "pullback_bars": len(pb_bars),
+            "pullback_low": pb_low,
+            "vol_dry_ratio": round(min_dry_ratio, 3),
+            "prev_bar_dry_ratio": round(prev_dry_ratio, 3),
+            "structural_low": min(signal.low, rows[-2].low, pb_low),
+        }
+
+    return None
+
+
+def _find_higher_low_w(
+    rows: Sequence[Bar],
+    ema9: Sequence[float | None],
+    sma20: Sequence[float | None],
+    ema50: Sequence[float | None],
+    config: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Detect Pattern B: Bullish Higher-Low W Double Bottom on SMA20/EMA50 Support."""
+    if not config.get("enable_higher_low_w", True):
+        return None
+
+    signal = rows[-1]
+    prev = rows[-2]
+    s9 = float(ema9[-1]) if ema9[-1] is not None else None
+    if s9 is None or not (signal.close > prev.high and signal.close > s9):
+        return None
+
+    n = len(rows)
+    r_candidates = range(max(5, n - 3), n)
+    r_idx = min(r_candidates, key=lambda k: rows[k].low)
+    r_low = rows[r_idx].low
+    r_val = activity_value(rows[r_idx])
+
+    s20_r = float(sma20[r_idx]) if sma20[r_idx] is not None else None
+    e50_r = float(ema50[r_idx]) if ema50[r_idx] is not None else None
+    min_sup_ratio = float(config.get("min_w_support_ratio", 0.965))
+    max_sup_ratio = float(config.get("max_w_support_ratio", 1.035))
+
+    support_label = None
+    support_price = None
+    if s20_r is not None and min_sup_ratio <= r_low / s20_r <= max_sup_ratio:
+        support_label = "SMA20"
+        support_price = s20_r
+    elif e50_r is not None and min_sup_ratio <= r_low / e50_r <= max_sup_ratio:
+        support_label = "EMA50"
+        support_price = e50_r
+
+    if support_label is None or support_price is None:
+        return None
+
+    min_span = int(config.get("min_w_span_bars", 5))
+    max_span = int(config.get("max_w_span_bars", 28))
+    min_hl_pct = float(config.get("min_higher_low_pct", -0.005))
+    max_hl_pct = float(config.get("max_higher_low_pct", 0.060))
+    min_crest_pct = float(config.get("min_crest_height_pct", 0.040))
+    max_r_vol_ratio = float(config.get("max_right_trough_vol_ratio", 0.85))
+
+    search_start = max(2, r_idx - max_span)
+    search_end = r_idx - min_span
+    for l_idx in range(search_end, search_start - 1, -1):
+        if l_idx + 2 >= n:
+            continue
+        window = rows[l_idx - 2:l_idx + 3]
+        l_low = rows[l_idx].low
+        if l_low <= 0 or l_low > min(b.low for b in window):
+            continue
+
+        hl_pct = (r_low / l_low) - 1.0
+        if not (min_hl_pct <= hl_pct <= max_hl_pct):
+            continue
+
+        middle = rows[l_idx + 1:r_idx]
+        if not middle:
+            continue
+        neckline_high = max(b.high for b in middle)
+        crest_pct = (neckline_high - r_low) / r_low if r_low > 0 else 0.0
+        if crest_pct < min_crest_pct:
+            continue
+
+        l_val = activity_value(rows[l_idx])
+        if l_val <= 0:
+            continue
+        r_vol_ratio = r_val / l_val
+        if r_vol_ratio > max_r_vol_ratio:
+            continue
+
+        return {
+            "pattern_type": "HIGHER_LOW_W",
+            "pattern_label": f"{support_label} 짝궁뎅이 W 쌍바닥",
+            "w_support_line": support_label,
+            "w_support_price": round(support_price, 2),
+            "left_low_date": rows[l_idx].timestamp.date().isoformat(),
+            "left_low": l_low,
+            "right_low_date": rows[r_idx].timestamp.date().isoformat(),
+            "right_low": r_low,
+            "higher_low_pct": round(hl_pct * 100, 2),
+            "neckline_high": neckline_high,
+            "crest_height_pct": round(crest_pct * 100, 2),
+            "right_left_vol_ratio": round(r_vol_ratio, 3),
+            "vol_dry_ratio": round(r_vol_ratio, 3),
+            "structural_low": min(signal.low, prev.low, r_low),
+        }
+
+    return None
+
+
+def evaluate(
+    symbol: Symbol, daily: Sequence[Bar], config: dict[str, Any], session_date: date,
+) -> Evaluation | None:
+    """Evaluate Daily #5 Medium-Term Swing setups with 2-Step Ratchet exit targets."""
+    if not config.get("enabled", False):
+        return None
+
+    rows = [row for row in daily if row.is_complete and row.timestamp.date() < session_date]
+    if len(rows) < 80:
+        return None
+
+    closes = [row.close for row in rows]
+    ema9 = ema(closes, 9)
+    sma20 = sma(closes, 20)
+    ema50 = ema(closes, 50)
+    sma100 = sma(closes, 100)
+    sma200 = sma(closes, 200)
+    atr14 = atr(rows, 14)
+
+    signal = rows[-1]
+    prev = rows[-2]
+    volatility = atr14[-1]
+    if (
+        volatility is None
+        or volatility <= 0
+        or None in (ema9[-1], sma20[-1], sma20[-6], ema50[-1], ema50[-6])
+    ):
+        return None
+    volatility = float(volatility)
+
+    s9 = float(ema9[-1])
+    s20 = float(sma20[-1])
+    e50 = float(ema50[-1])
+    s100 = float(sma100[-1]) if sma100[-1] is not None else None
+    s200 = float(sma200[-1]) if sma200[-1] is not None else None
+
+    # 1. Multi-MA Trend Stack & 175m Alignment
+    is_175m_aligned = check_175m_ma_alignment(closes)
+    if config.get("require_175m_ma_alignment", True) and not is_175m_aligned:
+        return None
+
+    min_sma20_slope = float(config.get("minimum_sma20_slope_ratio", 0.998))
+    min_ema50_slope = float(config.get("minimum_ema50_slope_ratio", 0.998))
+    if not (
+        s20 > e50
+        and s20 >= float(sma20[-6]) * min_sma20_slope
+        and e50 >= float(ema50[-6]) * min_ema50_slope
+        and signal.close > e50
+    ):
+        return None
+
+    if config.get("require_long_ma_alignment", True):
+        if s100 is not None and not (e50 > s100 and signal.close > s100):
+            return None
+        if s200 is not None and s100 is not None and not (s100 > s200 and signal.close > s200):
+            return None
+
+    # 2. Signal Candle Quality & Anti-Chasing Gate
+    if not (
+        signal.close > signal.open
+        and bullish_body_share(signal) >= float(config.get("minimum_signal_body_share", 0.35))
+        and close_location(signal) >= float(config.get("minimum_signal_close_location", 0.58))
+        and upper_wick_ratio(signal) <= float(config.get("maximum_upper_wick_ratio", 0.35))
+    ):
+        return None
+
+    signal_change_pct = (signal.close - prev.close) / prev.close if prev.close > 0 else 0.0
+    min_chg = float(config.get("min_signal_change_pct", 0.003))
+    max_chg = float(config.get("max_signal_change_pct", 0.065))
+    if not (min_chg <= signal_change_pct <= max_chg):
+        return None
+
+    candle_sma20_gap = (signal.close - s20) / s20
+    candle_ema50_gap = (signal.close - e50) / e50
+    if candle_sma20_gap > float(config.get("max_candle_sma20_gap_pct", 0.10)):
+        return None
+    if candle_ema50_gap > float(config.get("max_ema50_extension_pct", 0.20)):
+        return None
+
+    signal_value = activity_value(signal)
+    baseline_values = [activity_value(row) for row in rows[-21:-1]]
+    if signal_value <= 0 or min(baseline_values) <= 0:
+        return None
+    volume_ratio = signal_value / median(baseline_values)
+
+    # 3. Pattern Detection (Pattern A: Dried Turn-Up, Pattern B: Higher-Low W)
+    dried_match = _find_dried_turnup(rows, ema9, sma20, config)
+    w_match = _find_higher_low_w(rows, ema9, sma20, ema50, config)
+    if dried_match is None and w_match is None:
+        return None
+
+    chosen = dried_match if dried_match is not None else w_match
+    assert chosen is not None
+    both_matched = dried_match is not None and w_match is not None
+
+    # 4. Stop-Loss & 2-Step Break-Even Ratchet Targets
+    stop_buffer_atr = float(config.get("stop_buffer_atr", 0.10))
+    max_stop_pct = float(config.get("maximum_stop_distance_pct", 0.065))
+    structural_stop = float(chosen["structural_low"]) - stop_buffer_atr * volatility
+    tight_stop = min(signal.low, prev.low) * 0.992
+
+    stop = structural_stop
+    if stop <= 0 or stop >= signal.close or (signal.close - stop) / signal.close > max_stop_pct:
+        stop = tight_stop
+    if stop <= 0 or stop >= signal.close:
+        return None
+
+    stop_distance = (signal.close - stop) / signal.close
+    if stop_distance > max_stop_pct:
+        return None
+
+    prior_high = max(r.high for r in rows[max(0, len(rows) - 35):-1])
+    if prior_high > signal.close:
+        resistance: float | None = prior_high
+    else:
+        resistance = nearest_resistance(rows[:-1], signal.close, lookback=60)
+    rr = reward_risk(signal.close, stop, resistance)
+    min_rr = float(config.get("minimum_visible_rr", 1.2))
+    if rr is not None and rr < min_rr:
+        return None
+
+    chase_limit = min(
+        signal.close + float(config.get("maximum_chase_atr", 0.45)) * volatility,
+        signal.close * (1.0 + float(config.get("maximum_chase_pct", 0.025))),
+    )
+
+    tp1_pct = float(config.get("tp1_pct", 0.02))
+    bep_offset_pct = float(config.get("bep_offset_pct", 0.003))
+    tp1_price = round(signal.close * (1.0 + tp1_pct), 2)
+    bep_price = round(signal.close * (1.0 + bep_offset_pct), 2)
+
+    vol_dry_val = float(chosen.get("vol_dry_ratio", 0.50))
+    strong = (
+        both_matched
+        or (
+            vol_dry_val <= float(config.get("s_grade_vol_dry_ratio", 0.40))
+            and stop_distance <= float(config.get("s_grade_maximum_stop_distance_pct", 0.05))
+            and close_location(signal) >= 0.70
+        )
+    )
+
+    if both_matched:
+        strategy_name = "#5 일봉 중기 수급건조·쌍바닥 턴업"
+        reasons = [
+            f"선행 장대양봉 후 거래량 건조({dried_match['vol_dry_ratio']:.0%}) 눌림목 지지",
+            f"{w_match['w_support_line']} 짝궁뎅이 W 쌍바닥(우측 저점 +{w_match['higher_low_pct']:.1f}%) 동시 완성",
+            "윗꼬리 없는 첫 양봉 턴업 (2단계 본절 래칫 & SMA20 추세 러너)",
+        ]
+    elif chosen["pattern_type"] == "DRIED_TURNUP":
+        strategy_name = "#5 일봉 중기 수급건조 첫 턴업"
+        reasons = [
+            f"선행 기준봉(+{chosen['ignition_change_pct']:.1f}%, 거래대금 {chosen['ignition_value_ratio']:.1f}x) 출현",
+            f"{chosen['pullback_bars']}일 눌림목 거래량 급감(최저 {chosen['vol_dry_ratio']:.0%})으로 매도벽 소멸 확인",
+            "EMA9·SMA20 위 첫 양봉 재점화 (1차 +2% 반익절 후 본절 SL 장착)",
+        ]
+    else:
+        strategy_name = "#5 일봉 중기 짝궁뎅이 쌍바닥"
+        reasons = [
+            f"{chosen['w_support_line']} 상승 지지선 위 정배열 짝궁뎅이 W 쌍바닥(우측 저점 +{chosen['higher_low_pct']:.1f}%)",
+            f"우측 바닥 거래량 수축(좌측 대비 {chosen['right_left_vol_ratio']:.0%})으로 매물 소화 확인",
+            "직전 음봉 고점 돌파 첫 턴업 양봉 (1차 +2% 반익절 후 본절 SL 장착)",
+        ]
+
+    if is_175m_aligned:
+        reasons.append("175분봉 슈퍼 정배열(EMA4>SMA9>EMA23>SMA90) 지지")
+
+    evidence: dict[str, Any] = {
+        "daily_basis_date": signal.timestamp.date().isoformat(),
+        "daily_close": signal.close,
+        "ema9": s9,
+        "sma20": s20,
+        "ema50": e50,
+        "sma100": s100,
+        "sma200": s200,
+        "atr14": volatility,
+        "is_175m_aligned": is_175m_aligned,
+        "signal_value_ratio": round(volume_ratio, 2),
+        "signal_change_pct": round(signal_change_pct * 100, 2),
+        "candle_sma20_gap_pct": round(candle_sma20_gap * 100, 2),
+        "candle_ema50_gap_pct": round(candle_ema50_gap * 100, 2),
+        "stop_distance_pct": round(stop_distance * 100, 2),
+        "tp1_price": tp1_price,
+        "tp1_pct": round(tp1_pct * 100, 2),
+        "bep_price": bep_price,
+        "bep_offset_pct": round(bep_offset_pct * 100, 2),
+        "runner_sma20": round(s20, 2),
+        "runner_ema9": round(s9, 2),
+        "both_patterns_matched": both_matched,
+        "value_quality": (
+            signal.value_quality
+            if signal.activity_value is not None
+            else "daily_close_x_volume_estimate"
+        ),
+    }
+    evidence.update(chosen)
+    if both_matched and w_match is not None:
+        evidence["w_support_line"] = w_match["w_support_line"]
+        evidence["higher_low_pct"] = w_match["higher_low_pct"]
+
+    return Evaluation(
+        symbol=symbol,
+        strategy=strategy_name,
+        stage=STAGE,
+        grade="S" if strong else "A",
+        signal_time=signal.timestamp,
+        trigger=signal.close,
+        chase_limit=chase_limit,
+        invalidation=stop,
+        nearest_resistance=resistance,
+        rr=rr,
+        reasons=reasons,
+        evidence=evidence,
+    )

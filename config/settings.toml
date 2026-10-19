@@ -4,8 +4,9 @@ symbols_file = "data/reference/symbols.csv"
 database = "state/scanner.sqlite"
 poll_seconds = 60
 daily_only = true
-daily_scan_hour = 9
-daily_scan_minute = 5
+daily_scan_hour = 15
+daily_scan_minute = 40
+daily_history_bars = 220
 minimum_daily_value_krw = 5000000000
 allow_estimated_intraday_value = true
 
@@ -122,6 +123,47 @@ s_grade_minimum_rr = 2.00
 [daily_spring_us]
 maximum_stop_distance_pct = 0.10
 minimum_signal_value_ratio = 1.20
+
+[daily_medium_swing]
+enabled = true
+require_175m_ma_alignment = true
+require_long_ma_alignment = true
+enable_dried_turnup = true
+enable_higher_low_w = true
+minimum_pullback_bars = 1
+maximum_pullback_bars = 12
+minimum_ignition_body_pct = 0.035
+minimum_ignition_value_ratio = 1.80
+max_vol_dry_ratio = 0.50
+max_prev_bar_dry_ratio = 0.65
+ignition_low_hold_ratio = 0.97
+min_w_span_bars = 5
+max_w_span_bars = 28
+min_higher_low_pct = -0.005
+max_higher_low_pct = 0.060
+min_crest_height_pct = 0.040
+max_right_trough_vol_ratio = 0.85
+minimum_signal_body_share = 0.35
+minimum_signal_close_location = 0.58
+maximum_upper_wick_ratio = 0.35
+min_signal_change_pct = 0.003
+max_signal_change_pct = 0.065
+max_candle_sma20_gap_pct = 0.100
+max_ema50_extension_pct = 0.200
+stop_buffer_atr = 0.10
+maximum_stop_distance_pct = 0.065
+minimum_visible_rr = 1.20
+maximum_chase_atr = 0.45
+maximum_chase_pct = 0.025
+tp1_pct = 0.020
+bep_offset_pct = 0.003
+s_grade_vol_dry_ratio = 0.40
+s_grade_maximum_stop_distance_pct = 0.05
+
+[daily_medium_swing_us]
+max_signal_change_pct = 0.080
+maximum_stop_distance_pct = 0.080
+max_candle_sma20_gap_pct = 0.120
 
 [strategy2]
 enabled = false

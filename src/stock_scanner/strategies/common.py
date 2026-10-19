@@ -22,6 +22,11 @@ def close_location(row: Bar) -> float:
     return (row.close - row.low) / width if width > 0 else 0.0
 
 
+def upper_wick_ratio(row: Bar) -> float:
+    width = row.high - row.low
+    return max(0.0, row.high - max(row.open, row.close)) / width if width > 0 else 0.0
+
+
 def local_lows(bars: Sequence[Bar], wing: int = 2) -> list[int]:
     result: list[int] = []
     for index in range(wing, len(bars) - wing):

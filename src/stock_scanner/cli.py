@@ -115,7 +115,13 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
             "errors": [],
         }
         delivery_failed = False
-        today = datetime.now(KST).date()
+        now_kst = datetime.now(KST)
+        today = now_kst.date()
+        scan_date = (
+            today + timedelta(days=1)
+            if (not is_us and timeframe == "daily" and (now_kst.hour, now_kst.minute) >= (15, 35))
+            else today
+        )
         for symbol in symbols:
             try:
                 if timeframe == "weekly":
@@ -123,12 +129,13 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                 elif timeframe == "monthly":
                     results = scan_monthly_symbol(symbol, provider, store, settings, today)
                 else:
-                    results = scan_symbol(symbol, provider, store, settings, today)
+                    results = scan_symbol(symbol, provider, store, settings, scan_date)
                 funnel["data_valid"] += 1
                 funnel["evaluations"] += len(results)
                 for result in results:
                     if result.stage in {
-                        "CANDIDATE", "DAILY_WATCH", "DAILY_COMPRESSION_WATCH",
+                        "CANDIDATE", "DAILY_MEDIUM_SWING", "DAILY_WATCH",
+                        "DAILY_COMPRESSION_WATCH", "DAILY_SPRING",
                         "WEEKLY_WATCH", "WEEKLY_COMPRESSION",
                         "MONTHLY_WATCH", "MONTHLY_COMPRESSION",
                     } and not telegram_config.get("candidate_alerts", True):
@@ -240,8 +247,8 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
             weekdays = frozenset({1, 2, 3, 4, 5} if market == "us" else {0, 1, 2, 3, 4})
             jobs.append(DailyJob(
                 name=f"{market.upper()}_DAILY", scan_once=scan_once,
-                hour=int(scanner_config.get(hour_key, 6 if market == "us" else 9)),
-                minute=int(scanner_config.get(minute_key, 30 if market == "us" else 5)),
+                hour=int(scanner_config.get(hour_key, 6 if market == "us" else 15)),
+                minute=int(scanner_config.get(minute_key, 30 if market == "us" else 40)),
                 weekdays=weekdays,
             ))
 

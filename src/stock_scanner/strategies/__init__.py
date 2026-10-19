@@ -2,6 +2,7 @@
 
 from stock_scanner.strategies import (
     daily_compression,
+    daily_medium_swing,
     daily_spring,
     daily_watch,
     monthly_compression,
@@ -14,6 +15,7 @@ from stock_scanner.strategies import (
 
 __all__ = [
     "daily_compression",
+    "daily_medium_swing",
     "daily_spring",
     "daily_watch",
     "monthly_compression",

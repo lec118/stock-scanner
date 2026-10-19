@@ -73,7 +73,11 @@ def render_telegram(result: Evaluation) -> str:
     market_badge = "🇺🇸 미국주식" if is_us else "🇰🇷 국내주식"
 
     horizon_badge = ""
-    if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH", "DAILY_SPRING"}:
+    if result.stage == "DAILY_MEDIUM_SWING":
+        horizon_badge = "🌊 중기 스윙 트랙"
+        pattern_label = str(result.evidence.get("pattern_label", "수급건조·쌍바닥 턴업"))
+        title, icon = pattern_label, "🌊"
+    elif result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH", "DAILY_SPRING"}:
         horizon_badge = "⚡ 단기 스윙"
         if result.stage == "DAILY_WATCH":
             title, icon = "일봉 주도봉 눌림", "⚡"
@@ -100,7 +104,7 @@ def render_telegram(result: Evaluation) -> str:
         title, icon = "진입 확인", "✅"
 
     clean_code = symbol.code.rsplit(".", 1)[0] if is_us else symbol.code
-    if result.stage in {"DAILY_WATCH", "DAILY_COMPRESSION_WATCH", "DAILY_SPRING"}:
+    if result.stage in {"DAILY_MEDIUM_SWING", "DAILY_WATCH", "DAILY_COMPRESSION_WATCH", "DAILY_SPRING"}:
         signal_label = f"{result.signal_time:%Y-%m-%d} (현지 거래일)"
     elif result.stage in {"WEEKLY_WATCH", "WEEKLY_COMPRESSION"}:
         signal_label = f"{result.signal_time:%Y-%m-%d} (주봉 기준)"
@@ -118,7 +122,7 @@ def render_telegram(result: Evaluation) -> str:
 
     evidence = result.evidence
     lines = [
-        f"{icon} <b>[{market_badge} · {header_category}{html.escape(result.strategy)} · {title}]</b>",
+        f"{icon} <b>[{market_badge} · {header_category}{html.escape(result.strategy)} · {html.escape(title)}]</b>",
     ]
     if is_leading:
         lines.append(f"🔥 <b>[주도 섹터 프리미엄: {html.escape(sector)}]</b>")
@@ -129,7 +133,26 @@ def render_telegram(result: Evaluation) -> str:
         f"• 시장: <code>{html.escape(symbol.market)}</code> · 등급: <code>{html.escape(result.grade or '-')}</code>{sector_badge}{regime_badge}",
         f"• 기준: <code>{signal_label}</code>",
     ])
-    if result.stage == "DAILY_WATCH":
+    if result.stage == "DAILY_MEDIUM_SWING":
+        lines.extend([
+            f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가: <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code> (당일 <code>+{_number(evidence.get('signal_change_pct'))}%</code>)",
+            f"• 이평선 정배열: <code>SMA20 {_number(evidence.get('sma20'), price_digits, curr_prefix)} &gt; EMA50 {_number(evidence.get('ema50'), price_digits, curr_prefix)} &gt; SMA200 {_number(evidence.get('sma200'), price_digits, curr_prefix)}</code>",
+        ])
+        if evidence.get("ignition_date"):
+            lines.append(
+                f"• 수급건조 눌림: <code>기준봉({html.escape(str(evidence.get('ignition_date')))}, +{_number(evidence.get('ignition_change_pct'))}%, {_number(evidence.get('ignition_value_ratio'))}x)</code> 후 <code>{int(evidence.get('pullback_bars', 0))}일</code> 거래량 급감(최저 <code>{_number(float(evidence.get('vol_dry_ratio', 0)) * 100, 1)}%</code>)"
+            )
+        if evidence.get("w_support_line"):
+            lines.append(
+                f"• 짝궁뎅이 쌍바닥: <code>{html.escape(str(evidence.get('w_support_line')))}</code> 지지 · 좌측 저점(<code>{html.escape(str(evidence.get('left_low_date', '-')))}</code>) 대비 우측 저점 <code>+{_number(evidence.get('higher_low_pct'))}%</code> 상승 · 거래량 <code>{_number(float(evidence.get('right_left_vol_ratio', 0)) * 100, 0)}%</code> 수축"
+            )
+        lines.extend([
+            f"• 🎯 1차 반익절(50%): <code>{_number(evidence.get('tp1_price'), price_digits, curr_prefix)} (+{_number(evidence.get('tp1_pct', 2.0), 1)}%)</code> 도달 시 절반 수익 확정",
+            f"• 🛡️ 본절래칫(BEP): 1차 반익절 즉시 잔량 손절가를 <code>{_number(evidence.get('bep_price'), price_digits, curr_prefix)} (+{_number(evidence.get('bep_offset_pct', 0.3), 1)}%)</code>로 격상 (손실 확률 0% 잠금)",
+            f"• 🚀 2차 추세러너(50%): 일봉 종가 <code>SMA20 ({_number(evidence.get('runner_sma20', evidence.get('sma20')), price_digits, curr_prefix)})</code> 이탈 전까지 중기 추세 홀딩 (+10% 이상 시 EMA9 트레일링)",
+            "※ 당일 종가마감 기준 추천이며 자동 주문은 실행하지 않습니다.",
+        ])
+    elif result.stage == "DAILY_WATCH":
         lines.extend([
             f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가: <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code>",
             f"• EMA9/SMA20/EMA50: <code>{_number(evidence.get('ema9'), price_digits, curr_prefix)} / {_number(evidence.get('sma20'), price_digits, curr_prefix)} / {_number(evidence.get('ema50'), price_digits, curr_prefix)}</code>",

@@ -9,6 +9,7 @@ from stock_scanner.models import Evaluation, Symbol
 from stock_scanner.storage import Store
 from stock_scanner.strategies import (
     daily_compression,
+    daily_medium_swing,
     daily_spring,
     daily_watch,
     monthly_compression,
@@ -57,10 +58,11 @@ def _select_daily_signal(
     pullback: Evaluation | None,
     compression: Evaluation | None,
     spring: Evaluation | None = None,
+    medium_swing: Evaluation | None = None,
 ) -> list[Evaluation]:
-    if spring is None:
+    if spring is None and medium_swing is None:
         return _select_signal(pullback, compression, "#2", "#4")
-    candidates = [e for e in (pullback, spring, compression) if e is not None]
+    candidates = [e for e in (medium_swing, pullback, spring, compression) if e is not None]
     if not candidates:
         return []
     if len(candidates) == 1:
@@ -68,7 +70,14 @@ def _select_daily_signal(
 
     def priority(e: Evaluation) -> tuple[int, int, float]:
         is_s = 1 if e.grade == "S" else 0
-        strat_weight = 2 if e.stage == "DAILY_WATCH" else 1 if e.stage == "DAILY_SPRING" else 0
+        if e.stage == "DAILY_MEDIUM_SWING":
+            strat_weight = 3
+        elif e.stage == "DAILY_WATCH":
+            strat_weight = 2
+        elif e.stage == "DAILY_SPRING":
+            strat_weight = 1
+        else:
+            strat_weight = 0
         return (is_s, strat_weight, e.rr or 0.0)
 
     candidates.sort(key=priority, reverse=True)
@@ -106,6 +115,13 @@ def _record_results(
             if daily_sma20 and prior_sma20 and closes[-1] > daily_sma20 > prior_sma20
             else "NEUTRAL_OR_DOWN"
         )
+        if result.trigger and result.trigger > 0:
+            result.evidence.setdefault("tp1_price", round(result.trigger * 1.02, 2))
+            result.evidence.setdefault("tp1_pct", 2.0)
+            result.evidence.setdefault("bep_price", round(result.trigger * 1.003, 2))
+            result.evidence.setdefault("bep_offset_pct", 0.3)
+        if daily_sma20 is not None:
+            result.evidence.setdefault("runner_sma20", round(daily_sma20, 2))
         store.record_evaluation(result)
     return results
 
@@ -114,7 +130,8 @@ def scan_symbol(
     settings: dict[str, Any], session_date: date,
 ) -> list[Evaluation]:
     is_us = symbol.market.upper() in ("NASDAQ", "NYSE", "AMEX")
-    daily = provider.daily_bars(symbol, count=160)
+    history_bars = int(settings.get("scanner", {}).get("daily_history_bars", 160))
+    daily = provider.daily_bars(symbol, count=history_bars)
     completed_daily = [row for row in daily if row.is_complete and row.timestamp.date() < session_date]
     if not completed_daily:
         return []
@@ -139,10 +156,12 @@ def scan_symbol(
     watch_config = settings.get("daily_watch", {})
     compression_config = settings.get("daily_compression", {})
     spring_config = settings.get("daily_spring", {})
+    medium_swing_config = settings.get("daily_medium_swing", {})
     if is_us:
         watch_config = {**watch_config, **settings.get("daily_watch_us", {})}
         compression_config = {**compression_config, **settings.get("daily_compression_us", {})}
         spring_config = {**spring_config, **settings.get("daily_spring_us", {})}
+        medium_swing_config = {**medium_swing_config, **settings.get("daily_medium_swing_us", {})}
     if controlled:
         watch_config = {**watch_config, "minimum_rr": max(
             float(watch_config.get("minimum_rr", 1.5)), controls["trend_min_rr"],
@@ -167,6 +186,13 @@ def scan_symbol(
                 float(spring_config.get("minimum_signal_value_ratio", 1.25)), controls.get("min_vol_ratio", 1.25),
             ),
         }
+        medium_swing_config = {
+            **medium_swing_config,
+            "minimum_visible_rr": max(
+                float(medium_swing_config.get("minimum_visible_rr", 1.2)),
+                controls.get("trend_min_rr", 1.2) - 0.3,
+            ),
+        }
     daily_result = daily_watch.evaluate(symbol, completed_daily, watch_config, session_date)
     compression_result = daily_compression.evaluate(
         symbol, completed_daily, compression_config, session_date,
@@ -174,7 +200,12 @@ def scan_symbol(
     spring_result = daily_spring.evaluate(
         symbol, completed_daily, spring_config, session_date,
     )
-    results = _select_daily_signal(daily_result, compression_result, spring_result)
+    medium_swing_result = daily_medium_swing.evaluate(
+        symbol, completed_daily, medium_swing_config, session_date,
+    )
+    results = _select_daily_signal(
+        daily_result, compression_result, spring_result, medium_swing_result,
+    )
     if regime:
         for result in results:
             result.evidence["market_regime"] = regime
