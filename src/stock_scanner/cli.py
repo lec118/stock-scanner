@@ -182,7 +182,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
     return scan_once, store, tracker
 
 
-def make_morning_briefing_once(root: Path, settings: dict):
+def make_morning_briefing_once(root: Path, settings: dict, *, force: bool = False):
     from stock_scanner.morning_briefing import generate_live_morning_briefing, render_morning_briefing
 
     symbols_path = resolve(root, settings["scanner"]["symbols_file"])
@@ -198,7 +198,7 @@ def make_morning_briefing_once(root: Path, settings: dict):
         symbols = load_symbols(symbols_path) if symbols_path.exists() else []
         today = datetime.now(KST).date()
         briefing_id = f"MORNING_BRIEFING:KRX:{today.isoformat()}"
-        if store.alert_exists(briefing_id):
+        if not force and store.alert_exists(briefing_id):
             print(json.dumps({"job": "KRX_MORNING_BRIEFING", "status": "already_sent", "date": today.isoformat()}))
             return True
 
@@ -206,6 +206,10 @@ def make_morning_briefing_once(root: Path, settings: dict):
         if report.total_scanned == 0:
             print(json.dumps({"job": "KRX_MORNING_BRIEFING", "status": "no_data", "date": today.isoformat()}))
             return False
+
+        if not force and store.alert_exists(briefing_id):
+            print(json.dumps({"job": "KRX_MORNING_BRIEFING", "status": "already_sent", "date": today.isoformat()}))
+            return True
 
         message = render_morning_briefing(report)
         if sender:
@@ -250,7 +254,7 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
         for market in markets:
             for tf in timeframes:
                 if tf == "morning":
-                    briefing_once, store_mb = make_morning_briefing_once(root, settings)
+                    briefing_once, store_mb = make_morning_briefing_once(root, settings, force=True)
                     try:
                         if not briefing_once():
                             all_success = False

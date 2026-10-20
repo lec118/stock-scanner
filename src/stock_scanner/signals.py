@@ -17,7 +17,7 @@ def stock_url(symbol: Symbol) -> str:
         clean = clean.replace(".", "-")
         return f"https://finance.yahoo.com/quote/{quote(clean, safe='')}"
     clean = symbol.code
-    return f"https://finance.naver.com/item/main.naver?code={quote(clean, safe='')}"
+    return f"https://m.stock.naver.com/domestic/stock/{quote(clean, safe='')}/total"
 
 
 def _number(value: object, digits: int = 2, prefix: str = "") -> str:

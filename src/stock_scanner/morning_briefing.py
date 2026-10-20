@@ -639,12 +639,16 @@ def build_morning_briefing_from_metrics(
         )
         sm_breadth_pct = sm_cnt / n * 100.0
 
-        # Compute trend slope from the early-cycle knee pool so overheated (+50% above 200MA) outliers don't distort
+        # Compute trend slope blending the active half and overall early-cycle pool
         early_pool = [x for x in items if x.is_early_knee] or items
         sorted_by_slope = sorted(early_pool, key=lambda x: x.sma20_slope_5d_pct, reverse=True)
         top_half = sorted_by_slope[: max(3, min(6, (len(early_pool) + 1) // 2))]
-        avg_sma20_slp = sum(x.sma20_slope_5d_pct for x in top_half) / len(top_half)
-        avg_ema45_slp = sum(x.ema45_slope_5d_pct for x in top_half) / len(top_half)
+        top_sma20 = sum(x.sma20_slope_5d_pct for x in top_half) / len(top_half)
+        all_sma20 = sum(x.sma20_slope_5d_pct for x in early_pool) / len(early_pool)
+        top_ema45 = sum(x.ema45_slope_5d_pct for x in top_half) / len(top_half)
+        all_ema45 = sum(x.ema45_slope_5d_pct for x in early_pool) / len(early_pool)
+        avg_sma20_slp = top_sma20 * 0.55 + all_sma20 * 0.45
+        avg_ema45_slp = top_ema45 * 0.55 + all_ema45 * 0.45
         avg_dist200 = sum(x.dist_sma200_pct for x in items) / n
 
         for_5d = sum(x.for_5d_krw for x in items)

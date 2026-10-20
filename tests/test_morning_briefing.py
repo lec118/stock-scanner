@@ -115,6 +115,7 @@ class MorningBriefingTests(unittest.TestCase):
         msg = render_morning_briefing(report)
         self.assertIn("08:50 주도섹터 모닝브리핑", msg)
         self.assertIn("주도섹터 핵심 추천픽", msg)
+        self.assertIn("https://m.stock.naver.com/domestic/stock/", msg)
         for line in msg.splitlines():
             plain = re.sub(r"<[^>]+>", "", line).replace("&amp;", "&").replace("&gt;", ">").replace("&lt;", "<")
             display_width = sum(2 if ord(ch) > 127 else 1 for ch in plain)
