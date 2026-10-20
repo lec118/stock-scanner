@@ -164,6 +164,10 @@ def render_telegram(result: Evaluation) -> str:
             lines.append(
                 f"• 짝궁뎅이 쌍바닥: <code>{html.escape(str(evidence.get('w_support_line')))}</code> 지지 · 우측저점 <code>+{_number(evidence.get('higher_low_pct'))}%</code> · 거래량 <code>{_number(float(evidence.get('right_left_vol_ratio', 0)) * 100, 0)}%</code> 수축"
             )
+        if evidence.get("turnup_vol_expansion") is not None:
+            lines.append(
+                f"• 라이언 검증: <code>반전거래량 {_number(evidence.get('turnup_vol_expansion'), 2)}x 증가 · 눌림 세력분배봉 0건</code>"
+            )
         lines.extend([
             f"• 🎯 1차 반익절(50%): <code>{_number(evidence.get('tp1_price'), price_digits, curr_prefix)} (+{_number(evidence.get('tp1_pct', 4.0), 1)}%)</code>",
             f"• 🛡️ 본절래칫(BEP): <code>{_number(evidence.get('bep_price'), price_digits, curr_prefix)} (+{_number(evidence.get('bep_offset_pct', 0.5), 1)}%)</code> 손실 0% 잠금",

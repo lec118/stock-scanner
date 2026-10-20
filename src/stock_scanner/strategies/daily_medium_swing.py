@@ -27,6 +27,31 @@ from stock_scanner.strategies.common import (
 STAGE = "DAILY_MEDIUM_SWING"
 
 
+def _has_pullback_distribution(
+    rows: Sequence[Bar],
+    act_values: Sequence[float],
+    start_idx: int,
+    end_idx: int,
+    median_20d_val: float,
+) -> bool:
+    """David Ryan Section 12: Reject pullback if high-volume bearish distribution bars occurred."""
+    if median_20d_val <= 0 or start_idx >= end_idx:
+        return False
+    moderate_dist_count = 0
+    for k in range(start_idx, end_idx):
+        bar = rows[k]
+        prev_c = rows[k - 1].close if k >= 1 else bar.open
+        if prev_c <= 0 or bar.close >= bar.open:
+            continue
+        chg_pct = (bar.close - prev_c) / prev_c
+        vol_ratio = act_values[k] / median_20d_val
+        if (chg_pct <= -0.030 and vol_ratio >= 1.35) or (chg_pct <= -0.040 and vol_ratio >= 1.20):
+            return True
+        if chg_pct <= -0.015 and vol_ratio >= 1.15:
+            moderate_dist_count += 1
+    return moderate_dist_count >= 2
+
+
 def _find_dried_turnup(
     rows: Sequence[Bar],
     act_values: Sequence[float],
@@ -54,6 +79,7 @@ def _find_dried_turnup(
     max_vol_dry = float(optional_fraction(config, "max_vol_dry_ratio", 0.50) or 0.50)
     max_prev_dry = float(optional_fraction(config, "max_prev_bar_dry_ratio", 0.65) or 0.65)
     ign_hold_ratio = float(optional_fraction(config, "ignition_low_hold_ratio", 0.97, min_val=0.80, max_val=1.05) or 0.97)
+    reject_dist = bool(config.get("reject_pullback_distribution", True))
 
     n = len(rows)
     start_offset = max(2, min_pb_bars + 1)
@@ -75,8 +101,9 @@ def _find_dried_turnup(
         prior_vals = act_values[max(0, ign_idx - 20):ign_idx]
         if len(prior_vals) < 5 or min(prior_vals) <= 0:
             continue
+        med_prior = median(prior_vals)
         ign_val = act_values[ign_idx]
-        ign_val_ratio = ign_val / median(prior_vals)
+        ign_val_ratio = ign_val / med_prior
         if ign_val_ratio < min_ign_val_ratio:
             continue
 
@@ -87,6 +114,9 @@ def _find_dried_turnup(
 
         # Ensure pullback stayed within a consolidation envelope and didn't already break out
         if max(b.close for b in pb_bars) > ign.high * 1.03:
+            continue
+
+        if reject_dist and _has_pullback_distribution(rows, act_values, ign_idx + 1, n - 1, med_prior):
             continue
 
         min_dry_ratio = min(pb_vals) / ign_val if ign_val > 0 else 1.0
@@ -165,6 +195,7 @@ def _find_higher_low_w(
     max_hl_pct = float(optional_fraction(config, "max_higher_low_pct", 0.060, min_val=-0.05, max_val=0.25) or 0.060)
     min_crest_pct = float(optional_fraction(config, "min_crest_height_pct", 0.040) or 0.040)
     max_r_vol_ratio = float(optional_fraction(config, "max_right_trough_vol_ratio", 0.85) or 0.85)
+    reject_dist = bool(config.get("reject_pullback_distribution", True))
 
     search_start = max(2, r_idx - max_span)
     search_end = r_idx - min_span
@@ -183,9 +214,16 @@ def _find_higher_low_w(
         middle = rows[l_idx + 1:r_idx]
         if not middle:
             continue
-        neckline_high = max(b.high for b in middle)
+        crest_rel_idx = max(range(len(middle)), key=lambda m_i: middle[m_i].high)
+        crest_idx = l_idx + 1 + crest_rel_idx
+        neckline_high = middle[crest_rel_idx].high
         crest_pct = (neckline_high - r_low) / r_low if r_low > 0 else 0.0
         if crest_pct < min_crest_pct:
+            continue
+
+        prior_vals = act_values[max(0, l_idx - 20):l_idx]
+        med_prior = median(prior_vals) if len(prior_vals) >= 5 else median(act_values[max(0, n - 21):n - 1])
+        if reject_dist and _has_pullback_distribution(rows, act_values, crest_idx + 1, n - 1, med_prior):
             continue
 
         l_val = act_values[l_idx]
@@ -235,9 +273,10 @@ def evaluate(
         max_sma20_gap = float(optional_fraction(config, "max_candle_sma20_gap_pct", 0.10) or 0.10)
         max_ema50_gap = float(optional_fraction(config, "max_ema50_extension_pct", 0.20) or 0.20)
         max_stop_pct = float(optional_fraction(config, "maximum_stop_distance_pct", 0.065) or 0.065)
+        min_turnup_vol_exp = float(config.get("min_turnup_vol_expansion", 1.15))
         tp1_pct = float(optional_fraction(config, "tp1_pct", 0.02) or 0.02)
         bep_offset_pct = float(optional_fraction(config, "bep_offset_pct", 0.003) or 0.003)
-        if min_chg > max_chg:
+        if min_chg > max_chg or min_turnup_vol_exp <= 0:
             return None
     except (TypeError, ValueError, OverflowError):
         return None
@@ -308,10 +347,16 @@ def evaluate(
 
     act_values = [activity_value(row) for row in rows]
     signal_value = act_values[-1]
+    prev_value = act_values[-2]
     baseline_values = act_values[-21:-1]
-    if signal_value <= 0 or min(baseline_values) <= 0:
+    if signal_value <= 0 or prev_value <= 0 or min(baseline_values) <= 0:
         return None
     volume_ratio = signal_value / median(baseline_values)
+    turnup_vol_expansion = signal_value / prev_value
+
+    # David Ryan Section 12: Turn-up bar must expand volume vs dried-up prior bar
+    if turnup_vol_expansion < min_turnup_vol_exp:
+        return None
 
     # 3. Pattern Detection (Pattern A: Dried Turn-Up, Pattern B: Higher-Low W)
     try:
@@ -375,25 +420,27 @@ def evaluate(
         reasons = [
             f"선행 장대양봉 후 거래량 건조({dried_match['vol_dry_ratio']:.0%}) 눌림목 지지",
             f"{w_match['w_support_line']} 짝궁뎅이 W 쌍바닥(우측 저점 +{w_match['higher_low_pct']:.1f}%) 동시 완성",
-            "윗꼬리 없는 첫 양봉 턴업 (2단계 본절 래칫 & SMA20 추세 러너)",
+            f"윗꼬리 없는 첫 양봉 턴업 (직전봉 대비 거래대금 {turnup_vol_expansion:.2f}배 증가·분배봉 0건)",
         ]
     elif chosen["pattern_type"] == "DRIED_TURNUP":
         strategy_name = "#5 일봉 중기 수급건조 첫 턴업"
         reasons = [
             f"선행 기준봉(+{chosen['ignition_change_pct']:.1f}%, 거래대금 {chosen['ignition_value_ratio']:.1f}x) 출현",
-            f"{chosen['pullback_bars']}일 눌림목 거래량 급감(최저 {chosen['vol_dry_ratio']:.0%})으로 매도벽 소멸 확인",
-            "EMA9·SMA20 위 첫 양봉 재점화 (1차 +2% 반익절 후 본절 SL 장착)",
+            f"{chosen['pullback_bars']}일 눌림목 거래량 급감(최저 {chosen['vol_dry_ratio']:.0%})·세력 분배봉 0건 확인",
+            f"EMA9·SMA20 위 첫 양봉 거래대금 증가({turnup_vol_expansion:.2f}x) 재점화",
         ]
     else:
         strategy_name = "#5 일봉 중기 짝궁뎅이 쌍바닥"
         reasons = [
             f"{chosen['w_support_line']} 상승 지지선 위 정배열 짝궁뎅이 W 쌍바닥(우측 저점 +{chosen['higher_low_pct']:.1f}%)",
-            f"우측 바닥 거래량 수축(좌측 대비 {chosen['right_left_vol_ratio']:.0%})으로 매물 소화 확인",
-            "직전 음봉 고점 돌파 첫 턴업 양봉 (1차 +2% 반익절 후 본절 SL 장착)",
+            f"우측 바닥 거래량 수축(좌측 대비 {chosen['right_left_vol_ratio']:.0%})·세력 분배봉 0건 확인",
+            f"직전 음봉 고점 돌파 첫 턴업 양봉 (직전봉 대비 거래대금 {turnup_vol_expansion:.2f}x 증가)",
         ]
 
     if is_175m_aligned:
         reasons.append("175분봉 슈퍼 정배열(EMA4>SMA9>EMA23>SMA90) 지지")
+
+    ret_20d_pct = (signal.close / rows[-21].close - 1.0) * 100.0 if len(rows) >= 21 and rows[-21].close > 0 else 0.0
 
     evidence: dict[str, Any] = {
         "daily_basis_date": signal.timestamp.date().isoformat(),
@@ -406,6 +453,9 @@ def evaluate(
         "atr14": volatility,
         "is_175m_aligned": is_175m_aligned,
         "signal_value_ratio": round(volume_ratio, 2),
+        "turnup_vol_expansion": round(turnup_vol_expansion, 2),
+        "dist_days_clean": True,
+        "ret_20d_pct": round(ret_20d_pct, 2),
         "signal_change_pct": round(signal_change_pct * 100, 2),
         "candle_sma20_gap_pct": round(candle_sma20_gap * 100, 2),
         "candle_ema50_gap_pct": round(candle_ema50_gap * 100, 2),

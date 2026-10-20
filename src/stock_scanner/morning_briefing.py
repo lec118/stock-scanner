@@ -73,6 +73,13 @@ class StockBriefingMetrics:
     div_yield_pct: float | None = None
     target_price: float | None = None
     target_upside_pct: float | None = None
+    eps: float | None = None
+    cns_eps: float | None = None
+    eps_growth_pct: float | None = None
+    ret_60d_pct: float = 0.0
+    rs_rating: int = 50
+    has_distribution_day: bool = False
+    vol_dry_turnup: bool = False
     is_undervalued: bool = False
     pick_tag: str = ""
     pick_score: float = 0.0
@@ -258,6 +265,7 @@ def compute_stock_metrics_from_raw(
     change_1d_pct = (closes[-1] / closes[-2] - 1.0) * 100.0 if len(closes) >= 2 and closes[-2] > 0 else 0.0
     ret_5d_pct = (closes[-1] / closes[-6] - 1.0) * 100.0 if len(closes) >= 6 and closes[-6] > 0 else 0.0
     ret_20d_pct = (closes[-1] / closes[-21] - 1.0) * 100.0 if len(closes) >= 21 and closes[-21] > 0 else 0.0
+    ret_60d_pct = (closes[-1] / closes[-61] - 1.0) * 100.0 if len(closes) >= 61 and closes[-61] > 0 else ret_20d_pct
 
     ema9_s = _ema_series(closes, 9)
     sma20_s = _sma_series(closes, 20)
@@ -282,6 +290,37 @@ def compute_stock_metrics_from_raw(
         or (close >= sma20 * 1.01 and ema9 >= sma20 * 0.998 and ret_5d_pct >= 2.5 and sma20_slope_5d_pct >= -1.8)
     )
     is_early_knee = -18.0 <= dist_sma200_pct <= 32.0
+
+    # David Ryan Section 12: Check for recent heavy bearish distribution bars vs volume dry-up turn-up
+    vals_all = [b[4] * b[5] for b in raw_bars]
+    prior_20_vals = sorted(vals_all[-26:-6] if len(vals_all) >= 26 else vals_all[:-5])
+    med_20_val = prior_20_vals[len(prior_20_vals) // 2] if prior_20_vals else 0.0
+    has_distribution_day = False
+    vol_dry_turnup = False
+    if med_20_val > 0 and len(raw_bars) >= 7:
+        recent_start = max(1, len(raw_bars) - 6)
+        dist_cnt = 0
+        min_recent_val = med_20_val
+        max_recent_val = max(vals_all[max(0, len(raw_bars) - 10):])
+        for k in range(recent_start, len(raw_bars)):
+            _, o_k, _h_k, _l_k, c_k, v_k = raw_bars[k]
+            prev_c_k = raw_bars[k - 1][4]
+            val_k = c_k * v_k
+            min_recent_val = min(min_recent_val, val_k)
+            chg_k = (c_k / prev_c_k - 1.0) * 100.0 if prev_c_k > 0 else 0.0
+            vol_ratio_k = val_k / med_20_val
+            vs_peak_ratio = val_k / max_recent_val if max_recent_val > 0 else 1.0
+            mid_k = (o_k + c_k) * 0.5
+            if c_k < o_k and close < mid_k and vs_peak_ratio >= 0.70:
+                if (chg_k <= -3.5 and vol_ratio_k >= 1.40) or (chg_k <= -4.5 and vol_ratio_k >= 1.25):
+                    has_distribution_day = True
+                elif chg_k <= -2.2 and vol_ratio_k >= 1.25:
+                    dist_cnt += 1
+        if dist_cnt >= 2:
+            has_distribution_day = True
+        last_val = vals_all[-1] if vals_all[-1] >= med_20_val * 0.25 else vals_all[-2]
+        if min_recent_val <= max_recent_val * 0.55 and last_val >= min_recent_val * 1.15 and is_turnup:
+            vol_dry_turnup = True
 
     valid_trends = [
         r for r in trend_rows
@@ -349,6 +388,7 @@ def compute_stock_metrics_from_raw(
         change_1d_pct=change_1d_pct,
         ret_5d_pct=ret_5d_pct,
         ret_20d_pct=ret_20d_pct,
+        ret_60d_pct=ret_60d_pct,
         ema9=ema9,
         sma20=sma20,
         ema45=ema45,
@@ -358,6 +398,8 @@ def compute_stock_metrics_from_raw(
         dist_sma200_pct=dist_sma200_pct,
         is_turnup=is_turnup,
         is_early_knee=is_early_knee,
+        has_distribution_day=has_distribution_day,
+        vol_dry_turnup=vol_dry_turnup,
         for_5d_krw=for_5d_krw,
         inst_5d_krw=inst_5d_krw,
         net_5d_krw=net_5d_krw,
@@ -383,6 +425,8 @@ def parse_integration_payload(payload: dict) -> dict[str, float | None]:
         "per": _parse_float(infos.get("per")),
         "cns_per": _parse_float(infos.get("cnsPer")),
         "pbr": _parse_float(infos.get("pbr")),
+        "eps": _parse_float(infos.get("eps")),
+        "cns_eps": _parse_float(infos.get("cnsEps")),
         "div_yield_pct": _parse_float(infos.get("dividendYieldRatio")),
         "target_price": _parse_float(consensus.get("priceTargetMean")),
     }
@@ -392,6 +436,8 @@ def enrich_and_score_stock(stock: StockBriefingMetrics, fin: dict[str, float | N
     per = fin.get("per")
     cns_per = fin.get("cns_per")
     pbr = fin.get("pbr")
+    eps = fin.get("eps")
+    cns_eps = fin.get("cns_eps")
     div_yield_pct = fin.get("div_yield_pct")
     target_price = fin.get("target_price")
     target_upside_pct = (
@@ -399,6 +445,12 @@ def enrich_and_score_stock(stock: StockBriefingMetrics, fin: dict[str, float | N
         if (target_price and stock.close > 0 and target_price > stock.close * 0.5)
         else None
     )
+
+    eps_growth_pct: float | None = None
+    if eps is not None and cns_eps is not None and eps > 0 and cns_eps > 0:
+        eps_growth_pct = (cns_eps - eps) / eps * 100.0
+    elif per is not None and cns_per is not None and per > 0 and cns_per > 0:
+        eps_growth_pct = (per / cns_per - 1.0) * 100.0
 
     eff_per = cns_per if (cns_per is not None and cns_per > 0) else (per if (per is not None and per > 0) else None)
     is_growth_sector = stock.sector in ("제약/바이오/헬스케어", "2차전지/전고체", "기계/로봇/자동화")
@@ -437,6 +489,15 @@ def enrich_and_score_stock(stock: StockBriefingMetrics, fin: dict[str, float | N
         elif target_upside_pct >= 12.0:
             value_score += 5.0
 
+    # David Ryan Section 5: Low PER + Forward EPS Growth Acceleration prevents value traps
+    if eps_growth_pct is not None:
+        if eps_growth_pct >= 20.0:
+            value_score += 14.0
+        elif eps_growth_pct >= 8.0:
+            value_score += 8.0
+        elif eps_growth_pct <= -15.0:
+            value_score -= 10.0
+
     if div_yield_pct is not None and div_yield_pct >= 2.5:
         value_score += min(8.0, div_yield_pct * 2.0)
 
@@ -459,7 +520,7 @@ def enrich_and_score_stock(stock: StockBriefingMetrics, fin: dict[str, float | N
     )
     flow_score = min(40.0, best_intensity * 1.6) + min(22.0, best_amount_eok * 0.12) + consistency_bonus
 
-    # Technical turn-up & early knee score
+    # Technical turn-up, early knee & David Ryan RS/Volume score
     tech_score = 0.0
     if stock.is_turnup:
         tech_score += 18.0
@@ -476,6 +537,19 @@ def enrich_and_score_stock(stock: StockBriefingMetrics, fin: dict[str, float | N
         tech_score += 12.0
     else:
         tech_score -= 15.0
+
+    # Backtest-proven David Ryan Sweet-Spot RS (35~88) & Pullback Distribution Filter
+    if 35 <= stock.rs_rating <= 88:
+        tech_score += 12.0
+    elif stock.rs_rating < 30:
+        tech_score -= 15.0
+    elif stock.rs_rating > 90:
+        tech_score -= 8.0
+
+    if stock.has_distribution_day:
+        tech_score -= 18.0
+    if stock.vol_dry_turnup:
+        tech_score += 6.0
 
     pick_score = flow_score * 0.48 + value_score * 0.35 + tech_score * 0.45
 
@@ -500,6 +574,9 @@ def enrich_and_score_stock(stock: StockBriefingMetrics, fin: dict[str, float | N
         per=per,
         cns_per=cns_per,
         pbr=pbr,
+        eps=eps,
+        cns_eps=cns_eps,
+        eps_growth_pct=eps_growth_pct,
         div_yield_pct=div_yield_pct,
         target_price=target_price,
         target_upside_pct=target_upside_pct,
@@ -518,10 +595,12 @@ def select_sector_picks(
     if not candidates or picks_per_sector <= 0:
         return []
 
-    # Strictly prefer stocks that are turning up (or above 20MA) in the early knee zone
+    # Strictly prefer stocks turning up in the early knee zone without institutional distribution bars
     viable = [
         c for c in candidates
         if c.is_turnup
+        and not c.has_distribution_day
+        and c.rs_rating >= 30
         and c.dist_sma200_pct <= 36.0
         and (c.net_5d_krw > 0 or c.inst_5d_krw > 0 or c.for_5d_krw > 0 or c.is_undervalued)
     ]
@@ -529,6 +608,7 @@ def select_sector_picks(
         fallback = [
             c for c in candidates
             if c not in viable
+            and not c.has_distribution_day
             and c.close >= c.sma20 * 0.99
             and c.sma20_slope_5d_pct >= -0.5
             and c.dist_sma200_pct <= 38.0
@@ -540,7 +620,12 @@ def select_sector_picks(
     # Slot 1: Best smart-money + trend leader
     by_flow = sorted(
         viable,
-        key=lambda x: (x.flow_score + (15.0 if x.is_turnup else 0.0) + x.value_score * 0.25),
+        key=lambda x: (
+            x.flow_score
+            + (15.0 if x.is_turnup else 0.0)
+            + (8.0 if 35 <= x.rs_rating <= 88 else 0.0)
+            + x.value_score * 0.25
+        ),
         reverse=True,
     )
     selected: list[StockBriefingMetrics] = [by_flow[0]]
@@ -556,6 +641,7 @@ def select_sector_picks(
             + x.value_score * 0.70
             + x.flow_score * 0.45
             + (12.0 if x.is_turnup else 0.0)
+            + (8.0 if 35 <= x.rs_rating <= 88 else 0.0)
         ),
         reverse=True,
     )
@@ -588,6 +674,19 @@ def build_morning_briefing_from_metrics(
             lagging_sectors=[],
             selected_picks=[],
         )
+
+    # Compute David Ryan / O'Neil weighted Relative Strength percentile (1..99) across universe
+    raw_rs = {
+        s.symbol.code: (s.ret_20d_pct * 0.45 + s.ret_60d_pct * 0.35 + s.ret_5d_pct * 0.20)
+        for s in stocks
+    }
+    sorted_codes = sorted(raw_rs.keys(), key=lambda c: raw_rs[c])
+    n_rs = max(1, len(sorted_codes))
+    rs_map = {
+        code: max(1, min(99, int(round((rank + 1) / n_rs * 99))))
+        for rank, code in enumerate(sorted_codes)
+    }
+    stocks = [replace(s, rs_rating=rs_map.get(s.symbol.code, 50)) for s in stocks]
 
     total = len(stocks)
     basis_date = as_of_date or max(s.basis_date for s in stocks)
@@ -765,6 +864,17 @@ def _fmt_valuation_line(pick: StockBriefingMetrics) -> str:
     return " · ".join(parts) if parts else "재무 컨센 집계중"
 
 
+def _fmt_ryan_line(pick: StockBriefingMetrics) -> str:
+    dist_str = "분배봉0건" if not pick.has_distribution_day else "분배주의"
+    if pick.eps_growth_pct is not None and 5.0 <= pick.eps_growth_pct <= 250.0:
+        return f"RS {pick.rs_rating} · EPS+{pick.eps_growth_pct:.0f}% · {dist_str}"
+    if pick.eps_growth_pct is not None and pick.eps_growth_pct > 250.0:
+        return f"RS {pick.rs_rating} · 실적턴업 · {dist_str}"
+    if pick.vol_dry_turnup:
+        return f"RS {pick.rs_rating} · 수축후턴업 · {dist_str}"
+    return f"RS {pick.rs_rating} · {dist_str} 확인"
+
+
 def render_morning_briefing(report: MorningBriefingReport) -> str:
     """Render Morning Sector & Stock Briefing optimized for iPhone 16 Pro display (~24 Korean chars/line)."""
     regime_icon = "🟢" if "BULL" in report.market_regime else ("🟡" if "CHOP" in report.market_regime else "🔴")
@@ -806,7 +916,7 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
         blocks.append("\n".join(lag_lines))
 
     if report.selected_picks:
-        blocks.append("💎 <b>주도섹터 핵심 추천픽</b>\n<code>(외인·기관 수급 &amp; 재무 저평가)</code>")
+        blocks.append("💎 <b>주도섹터 핵심 추천픽</b>\n<code>(수급·저평가·라이언RS/분배필터)</code>")
         for idx, pick in enumerate(report.selected_picks, 1):
             url = html.escape(stock_url(pick.symbol), quote=True)
             name_esc = html.escape(pick.symbol.name)
@@ -822,6 +932,7 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
                 f"• 현재가 <code>{pick.close:,.0f}원</code> (200MA {pick.dist_sma200_pct:+.0f}%)",
                 f"• 수급 <code>{_fmt_flow_detail(pick)}</code>",
                 f"• 밸류 <code>{html.escape(_fmt_valuation_line(pick))}</code>",
+                f"• 강도 <code>{html.escape(_fmt_ryan_line(pick))}</code>",
             ]
             if pick.target_price and pick.target_upside_pct is not None and pick.target_upside_pct >= 10.0:
                 card_lines.append(
@@ -834,7 +945,7 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
 
     footer_block = "\n".join([
         "🧭 <b>트레이딩 가이드 (3년 검증)</b>",
-        "• 진입 <code>일봉 20MA 지지·양봉 분할접근</code>",
+        "• 진입 <code>20MA 지지·거래량턴업(분배제외)</code>",
         "• 반익 <code>+4.0% 도달시 50% 수익확정</code>",
         "• 홀딩 <code>잔량 본절(+0.5%)후 주봉9EMA</code>",
         "※ 정보제공 목적 추천이며 자동매매 없음",

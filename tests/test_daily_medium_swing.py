@@ -188,9 +188,48 @@ class DailyMediumSwingTests(unittest.TestCase):
         self.assertIsNotNone(res)
         msg = render_telegram(res)
         self.assertIn("중기 스윙 트랙", msg)
+        self.assertIn("라이언 검증", msg)
+        self.assertIn("눌림 세력분배봉 0건", msg)
         self.assertIn("1차 반익절(50%)", msg)
         self.assertIn("본절래칫(BEP)", msg)
         self.assertIn("2차 추세러너(50%)", msg)
+
+    def test_rejects_pullback_with_heavy_distribution_candle(self):
+        bars = dried_turnup_fixture_bars()
+        # Inject a high-volume bearish distribution candle (-3.5% drop on 1.6x volume) on first pullback bar
+        b_dist = bars[-4]
+        prev_c = bars[-5].close
+        dist_open = prev_c * 1.002
+        dist_close = prev_c * 0.964
+        bars[-4] = Bar(
+            b_dist.symbol, b_dist.timeframe, b_dist.timestamp,
+            dist_open, dist_open + 30, dist_close - 20, dist_close,
+            170_000, estimated_traded_value=dist_close * 170_000, is_complete=True,
+        )
+        res = daily_medium_swing.evaluate(
+            Symbol("457190", "이수스페셜티케미컬", "KOSPI"),
+            bars,
+            {"enabled": True, "enable_higher_low_w": False},
+            session_date=bars[-1].timestamp.date() + timedelta(days=1),
+        )
+        self.assertIsNone(res)
+
+    def test_rejects_turnup_without_volume_expansion(self):
+        bars = dried_turnup_fixture_bars()
+        last = bars[-1]
+        # Shrink signal bar volume below 1.15x of prior dried bar (75,000)
+        bars[-1] = Bar(
+            last.symbol, last.timeframe, last.timestamp,
+            last.open, last.high, last.low, last.close,
+            78_000, estimated_traded_value=last.close * 78_000, is_complete=True,
+        )
+        res = daily_medium_swing.evaluate(
+            Symbol("457190", "이수스페셜티케미컬", "KOSPI"),
+            bars,
+            {"enabled": True},
+            session_date=bars[-1].timestamp.date() + timedelta(days=1),
+        )
+        self.assertIsNone(res)
 
     def test_select_daily_signal_prioritizes_medium_swing(self):
         bars = dried_turnup_fixture_bars()

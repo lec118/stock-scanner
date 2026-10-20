@@ -55,15 +55,19 @@ class MorningBriefingTests(unittest.TestCase):
                 {"code": "per", "value": "10.70배"},
                 {"code": "cnsPer", "value": "9.61배"},
                 {"code": "pbr", "value": "1.10배"},
+                {"code": "eps", "value": "10,602원"},
+                {"code": "cnsEps", "value": "11,806원"},
                 {"code": "dividendYieldRatio", "value": "3.09%"},
             ],
             "consensusInfo": {"priceTargetMean": "177,667"},
         })
         enriched = enrich_and_score_stock(m, fin)
         self.assertTrue(enriched.is_undervalued)
+        self.assertIsNotNone(enriched.eps_growth_pct)
+        self.assertGreater(enriched.eps_growth_pct or 0.0, 10.0)
         self.assertEqual("💰 저평가·기관매집", enriched.pick_tag)
         self.assertGreater(enriched.flow_score, 25.0)
-        self.assertGreater(enriched.value_score, 35.0)
+        self.assertGreater(enriched.value_score, 40.0)
 
     def test_high_per_stock_is_not_falsely_labeled_undervalued(self):
         sym = Symbol("000100", "유한양행", "KOSPI")
@@ -107,7 +111,15 @@ class MorningBriefingTests(unittest.TestCase):
 
         report = build_morning_briefing_from_metrics(
             stocks,
-            integration_fetcher=lambda _c: {"per": 10.5, "cns_per": 9.2, "pbr": 0.85, "div_yield_pct": 2.8, "target_price": 75_000.0},
+            integration_fetcher=lambda _c: {
+                "per": 10.5,
+                "cns_per": 9.2,
+                "pbr": 0.85,
+                "eps": 5000.0,
+                "cns_eps": 5800.0,
+                "div_yield_pct": 2.8,
+                "target_price": 75_000.0,
+            },
             top_sectors_count=2,
             picks_per_sector=2,
             as_of_date="2026-10-20",
@@ -115,6 +127,8 @@ class MorningBriefingTests(unittest.TestCase):
         msg = render_morning_briefing(report)
         self.assertIn("08:50 주도섹터 모닝브리핑", msg)
         self.assertIn("주도섹터 핵심 추천픽", msg)
+        self.assertIn("RS ", msg)
+        self.assertIn("분배봉0건", msg)
         self.assertIn("https://m.stock.naver.com/domestic/stock/", msg)
         for line in msg.splitlines():
             plain = re.sub(r"<[^>]+>", "", line).replace("&amp;", "&").replace("&gt;", ">").replace("&lt;", "<")

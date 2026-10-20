@@ -157,6 +157,8 @@ maximum_chase_atr = 0.45
 maximum_chase_pct = 0.025
 tp1_pct = 0.040
 bep_offset_pct = 0.005
+reject_pullback_distribution = true
+min_turnup_vol_expansion = 1.15
 s_grade_vol_dry_ratio = 0.40
 s_grade_maximum_stop_distance_pct = 0.05
 
