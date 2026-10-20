@@ -1,0 +1,926 @@
+from __future__ import annotations
+
+import html
+import json
+import re
+import urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta, timezone
+
+from stock_scanner.models import Symbol
+from stock_scanner.signals import stock_url
+from stock_scanner.universe import get_stock_sector
+
+KST = timezone(timedelta(hours=9), name="KST")
+
+# Core sector bellwethers to ensure key leading-sector mid/large caps are always covered
+MORNING_EXTRA_BELLWETHERS: tuple[tuple[str, str, str, str], ...] = (
+    ("096530", "씨젠", "KOSDAQ", "제약/바이오/헬스케어"),
+    ("271560", "오리온", "KOSPI", "화장품/음식료/소비재"),
+    ("001040", "CJ", "KOSPI", "지주/금융/밸류업"),
+    ("097950", "CJ제일제당", "KOSPI", "화장품/음식료/소비재"),
+    ("383220", "F&F", "KOSPI", "화장품/음식료/소비재"),
+    ("068270", "셀트리온", "KOSPI", "제약/바이오/헬스케어"),
+    ("000100", "유한양행", "KOSPI", "제약/바이오/헬스케어"),
+    ("128940", "한미약품", "KOSPI", "제약/바이오/헬스케어"),
+    ("196170", "알테오젠", "KOSDAQ", "제약/바이오/헬스케어"),
+    ("003230", "삼양식품", "KOSPI", "화장품/음식료/소비재"),
+    ("278470", "에이피알", "KOSPI", "화장품/음식료/소비재"),
+    ("090430", "아모레퍼시픽", "KOSPI", "화장품/음식료/소비재"),
+)
+
+
+@dataclass(frozen=True)
+class StockBriefingMetrics:
+    symbol: Symbol
+    sector: str
+    basis_date: str
+    close: float
+    change_1d_pct: float
+    ret_5d_pct: float
+    ret_20d_pct: float
+    ema9: float
+    sma20: float
+    ema45: float  # Weekly 9 EMA equivalent
+    sma200: float
+    sma20_slope_5d_pct: float
+    ema45_slope_5d_pct: float
+    dist_sma200_pct: float
+    is_turnup: bool
+    is_early_knee: bool
+    # Smart-money flows (completed 5d / 20d)
+    for_5d_krw: float
+    inst_5d_krw: float
+    net_5d_krw: float
+    for_20d_krw: float
+    inst_20d_krw: float
+    net_20d_krw: float
+    for_5d_intensity_pct: float
+    inst_5d_intensity_pct: float
+    net_5d_intensity_pct: float
+    for_buy_days_5d: int
+    inst_buy_days_5d: int
+    dual_buy_days_5d: int
+    foreign_hold_ratio: float
+    foreign_hold_diff_5d: float
+    flow_badge: str
+    # Financial & consensus metrics (populated via /integration)
+    per: float | None = None
+    cns_per: float | None = None
+    pbr: float | None = None
+    div_yield_pct: float | None = None
+    target_price: float | None = None
+    target_upside_pct: float | None = None
+    is_undervalued: bool = False
+    pick_tag: str = ""
+    pick_score: float = 0.0
+    value_score: float = 0.0
+    flow_score: float = 0.0
+
+
+@dataclass(frozen=True)
+class SectorBriefingSummary:
+    sector: str
+    stock_count: int
+    turnup_count: int
+    turnup_breadth_pct: float
+    early_turnup_pct: float
+    smart_money_breadth_pct: float
+    avg_sma20_slope_pct: float
+    avg_ema45_slope_pct: float
+    avg_dist_sma200_pct: float
+    for_5d_krw: float
+    inst_5d_krw: float
+    net_5d_krw: float
+    flow_intensity_pct: float
+    flow_driver_label: str
+    early_sector_score: float
+    top_picks: list[StockBriefingMetrics] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class MorningBriefingReport:
+    as_of_date: str
+    market_regime: str
+    regime_desc: str
+    total_scanned: int
+    universe_sma20_breadth_pct: float
+    universe_ema45_breadth_pct: float
+    universe_avg_sma20_slope_pct: float
+    universe_avg_ema45_slope_pct: float
+    leading_sectors: list[SectorBriefingSummary]
+    lagging_sectors: list[SectorBriefingSummary]
+    selected_picks: list[StockBriefingMetrics]
+
+
+def normalize_sector(raw_sector: str, name: str) -> str:
+    raw = (raw_sector or "").strip()
+    if any(k in raw for k in ("반도체",)) or any(
+        k in name for k in ("하이닉스", "삼성전자", "한미반도체", "리노공업", "이오테크닉스", "HPSP", "주성엔지니어링", "원익IPS", "피에스케이", "테크윙", "제주반도체", "동진쎄미켐", "솔브레인")
+    ):
+        return "반도체/AI하드웨어"
+    if any(k in raw for k in ("제약", "바이오", "생물", "의료", "헬스케어")) or any(
+        k in name for k in ("셀트리온", "삼성에피스", "유한양행", "알테오젠", "HLB", "삼천당", "리가켐", "펩트론", "보로노이", "파마리서치", "휴젤", "클래시스", "씨젠", "한미약품", "녹십자", "대웅", "오스코텍", "에이비엘", "신풍제약", "일동제약")
+    ):
+        return "제약/바이오/헬스케어"
+    if any(k in raw for k in ("화장품", "음식료", "식품", "담배", "섬유", "의류", "백화점", "유통", "호텔", "레저")) or any(
+        k in name for k in ("F&F", "CJ제일제당", "삼양식품", "아모레", "에이피알", "한국콜마", "코스맥스", "오리온", "농심", "하이트진로", "롯데웰푸드", "빙그레", "신세계", "현대백화점", "서부T&D", "파라다이스", "강원랜드")
+    ):
+        return "화장품/음식료/소비재"
+    if any(k in raw for k in ("전기장비", "전선", "전력")) or any(
+        k in name for k in ("효성중공업", "HD현대일렉", "LS ELECTRIC", "일진전기", "제룡전기", "산일전기", "대한전선", "두산에너빌리티", "비에이치아이")
+    ):
+        return "전력기기/원전/에너지"
+    if any(k in raw for k in ("조선", "방위", "우주", "항공")) or any(
+        k in name for k in ("한화에어로", "현대로템", "LIG넥스원", "한국항공우주", "한화시스템", "HD한국조선", "HD현대중공업", "삼성중공업", "한화오션", "HD현대미포")
+    ):
+        return "조선/방산/우주"
+    if any(k in raw for k in ("자동차",)) or any(
+        k in name for k in ("현대차", "기아", "현대모비스", "현대위아", "HL만도", "성우하이텍", "에스엘", "한온시스템", "한국타이어")
+    ):
+        return "자동차/모빌리티"
+    if any(
+        k in name for k in ("LG에너지솔루션", "삼성SDI", "에코프로", "엘앤에프", "포스코퓨처엠", "코스모신소재", "엔켐", "대주전자재료", "레이크머티리얼즈", "피엔티", "씨아이에스", "롯데에너지머티리얼즈", "솔루스첨단소재")
+    ):
+        return "2차전지/전고체"
+    if any(k in raw for k in ("은행", "증권", "보험", "금융", "지주", "복합기업", "창투")) or any(
+        k in name for k in ("금융", "지주", "은행", "증권", "화재", "생명", "신한", "KB", "하나", "우리", "메리츠", "미래에셋", "키움", "NH투자", "삼성카드", "CJ", "SK", "LG", "GS", "LS", "두산", "한화", "코오롱", "효성")
+    ):
+        return "지주/금융/밸류업"
+    if any(k in raw for k in ("기계", "로봇")) or any(
+        k in name for k in ("레인보우로보", "두산로보틱스", "로보티즈", "에스피지", "뉴로메카", "유일로보틱스", "HD현대인프라", "HD현대건설기계")
+    ):
+        return "기계/로봇/자동화"
+    if any(k in raw for k in ("IT", "소프트웨어", "게임", "미디어", "엔터", "방송", "통신")) or any(
+        k in name for k in ("NAVER", "카카오", "크래프톤", "엔씨소프트", "넷마블", "펄어비스", "하이브", "JYP", "에스엠", "와이지", "삼성에스디에스", "더존비즈온", "카페24")
+    ):
+        return "IT플랫폼/게임/엔터"
+    if any(k in raw for k in ("전기제품", "전자장비", "디스플레이", "핸드셋", "통신장비")) or any(
+        k in name for k in ("삼성전기", "LG이노텍", "LG디스플레이", "LG전자", "비에이치", "이수페타시스", "대덕전자", "심텍", "리튬", "쏠리드", "오이솔루션")
+    ):
+        return "IT부품/전자장비"
+    if any(k in raw for k in ("화학", "철강", "비철", "금속", "소재", "정유")) or any(
+        k in name for k in ("POSCO", "포스코", "현대제철", "고려아연", "풍산", "LG화학", "롯데케미칼", "금호석유", "한화솔루션", "SK이노베이션", "S-Oil", "OCI")
+    ):
+        return "화학/철강/소재"
+    if any(k in raw for k in ("건설", "건축", "시멘트", "해운", "운송", "물류", "항공운수")):
+        return "건설/운송/인프라"
+    return "기타산업"
+
+
+def _ema_series(values: list[float], period: int) -> list[float]:
+    if not values:
+        return []
+    k = 2.0 / (period + 1)
+    cur = values[0]
+    out = [cur]
+    for v in values[1:]:
+        cur = v * k + cur * (1.0 - k)
+        out.append(cur)
+    return out
+
+
+def _sma_series(values: list[float], period: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(values)
+    if len(values) < period:
+        return out
+    rolling = sum(values[:period])
+    out[period - 1] = rolling / period
+    for i in range(period, len(values)):
+        rolling += values[i] - values[i - period]
+        out[i] = rolling / period
+    return out
+
+
+def _parse_int(val: object) -> int:
+    if val is None:
+        return 0
+    s = str(val).strip().replace(",", "").replace("+", "")
+    if not s or s == "-":
+        return 0
+    try:
+        return int(float(s))
+    except ValueError:
+        return 0
+
+
+def _parse_float(val: object) -> float | None:
+    if val is None:
+        return None
+    s = str(val).strip().replace(",", "")
+    s = re.sub(r"[배원%p+]", "", s).strip()
+    if not s or s in ("-", "N/A", "nan"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def classify_flow_badge(
+    for_5d_krw: float,
+    inst_5d_krw: float,
+    for_5d_intensity_pct: float,
+    inst_5d_intensity_pct: float,
+    for_buy_days_5d: int,
+    inst_buy_days_5d: int,
+) -> str:
+    if for_5d_krw > 0 and inst_5d_krw > 0:
+        if for_5d_intensity_pct + inst_5d_intensity_pct >= 5.0:
+            return "양매수 집중"
+        return "외인·기관 동반매수"
+    if inst_5d_krw > 0 and (inst_buy_days_5d >= 3 or inst_5d_intensity_pct >= 2.5):
+        return "기관 집중매집"
+    if for_5d_krw > 0 and (for_buy_days_5d >= 3 or for_5d_intensity_pct >= 2.5):
+        return "외인 집중매집"
+    if for_5d_krw + inst_5d_krw > 0:
+        return "메이저 순유입"
+    return "수급 탐색"
+
+
+def compute_stock_metrics_from_raw(
+    symbol: Symbol,
+    raw_bars: list[tuple[str, float, float, float, float, float]],
+    trend_rows: list[dict],
+    raw_sector: str = "",
+) -> StockBriefingMetrics | None:
+    if len(raw_bars) < 60:
+        return None
+    dates = [b[0] for b in raw_bars]
+    closes = [b[4] for b in raw_bars]
+    vols = [b[5] for b in raw_bars]
+    close = closes[-1]
+    if close <= 0:
+        return None
+
+    change_1d_pct = (closes[-1] / closes[-2] - 1.0) * 100.0 if len(closes) >= 2 and closes[-2] > 0 else 0.0
+    ret_5d_pct = (closes[-1] / closes[-6] - 1.0) * 100.0 if len(closes) >= 6 and closes[-6] > 0 else 0.0
+    ret_20d_pct = (closes[-1] / closes[-21] - 1.0) * 100.0 if len(closes) >= 21 and closes[-21] > 0 else 0.0
+
+    ema9_s = _ema_series(closes, 9)
+    sma20_s = _sma_series(closes, 20)
+    ema45_s = _ema_series(closes, 45)
+    sma200_s = _sma_series(closes, 200)
+
+    ema9 = ema9_s[-1]
+    sma20 = sma20_s[-1] or close
+    sma20_prev5 = sma20_s[-6] or sma20
+    ema45 = ema45_s[-1]
+    ema45_prev5 = ema45_s[-6] if len(ema45_s) >= 6 else ema45
+    sma200 = sma200_s[-1] if sma200_s[-1] is not None else (sum(closes) / len(closes))
+
+    sma20_slope_5d_pct = (sma20 / sma20_prev5 - 1.0) * 100.0 if sma20_prev5 > 0 else 0.0
+    ema45_slope_5d_pct = (ema45 / ema45_prev5 - 1.0) * 100.0 if ema45_prev5 > 0 else 0.0
+    dist_sma200_pct = (close / sma200 - 1.0) * 100.0 if sma200 > 0 else 0.0
+
+    # Turn-up Case A: Above rising 20MA
+    # Turn-up Case B: Golden-cross breakout above flattening 20MA (e.g. Orion 271560 bottom reversal)
+    is_turnup = (
+        (close >= sma20 * 0.995 and sma20_slope_5d_pct > 0.05)
+        or (close >= sma20 * 1.01 and ema9 >= sma20 * 0.998 and ret_5d_pct >= 2.5 and sma20_slope_5d_pct >= -1.8)
+    )
+    is_early_knee = -18.0 <= dist_sma200_pct <= 32.0
+
+    valid_trends = [
+        r for r in trend_rows
+        if r.get("foreignerPureBuyQuant") is not None and r.get("organPureBuyQuant") is not None
+    ]
+
+    for_5d_krw = 0.0
+    inst_5d_krw = 0.0
+    for_20d_krw = 0.0
+    inst_20d_krw = 0.0
+    for_buy_days_5d = 0
+    inst_buy_days_5d = 0
+    dual_buy_days_5d = 0
+    hold_ratios: list[float] = []
+
+    for idx, row in enumerate(valid_trends[:20]):
+        c_price = _parse_int(row.get("closePrice")) or int(close)
+        f_q = _parse_int(row.get("foreignerPureBuyQuant"))
+        o_q = _parse_int(row.get("organPureBuyQuant"))
+        f_krw = float(f_q * c_price)
+        o_krw = float(o_q * c_price)
+        for_20d_krw += f_krw
+        inst_20d_krw += o_krw
+        if idx < 5:
+            for_5d_krw += f_krw
+            inst_5d_krw += o_krw
+            if f_q > 0:
+                for_buy_days_5d += 1
+            if o_q > 0:
+                inst_buy_days_5d += 1
+            if f_q > 0 and o_q > 0:
+                dual_buy_days_5d += 1
+        hr = _parse_float(row.get("foreignerHoldRatio"))
+        if hr is not None:
+            hold_ratios.append(hr)
+
+    net_5d_krw = for_5d_krw + inst_5d_krw
+    net_20d_krw = for_20d_krw + inst_20d_krw
+
+    # Use completed 5-day average trading value (excluding incomplete intraday bar if present)
+    completed_slice = raw_bars[-6:-1] if len(raw_bars) >= 6 else raw_bars[-5:]
+    val_5d = sum(b[4] * b[5] for b in completed_slice) if completed_slice else (close * vols[-1] * 5.0)
+    for_5d_intensity_pct = (for_5d_krw / val_5d * 100.0) if val_5d > 0 else 0.0
+    inst_5d_intensity_pct = (inst_5d_krw / val_5d * 100.0) if val_5d > 0 else 0.0
+    net_5d_intensity_pct = (net_5d_krw / val_5d * 100.0) if val_5d > 0 else 0.0
+
+    foreign_hold_ratio = hold_ratios[0] if hold_ratios else 0.0
+    foreign_hold_diff_5d = (hold_ratios[0] - hold_ratios[min(4, len(hold_ratios) - 1)]) if len(hold_ratios) >= 2 else 0.0
+
+    flow_badge = classify_flow_badge(
+        for_5d_krw=for_5d_krw,
+        inst_5d_krw=inst_5d_krw,
+        for_5d_intensity_pct=for_5d_intensity_pct,
+        inst_5d_intensity_pct=inst_5d_intensity_pct,
+        for_buy_days_5d=for_buy_days_5d,
+        inst_buy_days_5d=inst_buy_days_5d,
+    )
+    sector = normalize_sector(raw_sector or get_stock_sector(symbol.code) or "", symbol.name)
+
+    return StockBriefingMetrics(
+        symbol=symbol,
+        sector=sector,
+        basis_date=dates[-1],
+        close=close,
+        change_1d_pct=change_1d_pct,
+        ret_5d_pct=ret_5d_pct,
+        ret_20d_pct=ret_20d_pct,
+        ema9=ema9,
+        sma20=sma20,
+        ema45=ema45,
+        sma200=sma200,
+        sma20_slope_5d_pct=sma20_slope_5d_pct,
+        ema45_slope_5d_pct=ema45_slope_5d_pct,
+        dist_sma200_pct=dist_sma200_pct,
+        is_turnup=is_turnup,
+        is_early_knee=is_early_knee,
+        for_5d_krw=for_5d_krw,
+        inst_5d_krw=inst_5d_krw,
+        net_5d_krw=net_5d_krw,
+        for_20d_krw=for_20d_krw,
+        inst_20d_krw=inst_20d_krw,
+        net_20d_krw=net_20d_krw,
+        for_5d_intensity_pct=for_5d_intensity_pct,
+        inst_5d_intensity_pct=inst_5d_intensity_pct,
+        net_5d_intensity_pct=net_5d_intensity_pct,
+        for_buy_days_5d=for_buy_days_5d,
+        inst_buy_days_5d=inst_buy_days_5d,
+        dual_buy_days_5d=dual_buy_days_5d,
+        foreign_hold_ratio=foreign_hold_ratio,
+        foreign_hold_diff_5d=foreign_hold_diff_5d,
+        flow_badge=flow_badge,
+    )
+
+
+def parse_integration_payload(payload: dict) -> dict[str, float | None]:
+    infos = {row.get("code"): row.get("value") for row in payload.get("totalInfos", []) if isinstance(row, dict)}
+    consensus = payload.get("consensusInfo") or {}
+    return {
+        "per": _parse_float(infos.get("per")),
+        "cns_per": _parse_float(infos.get("cnsPer")),
+        "pbr": _parse_float(infos.get("pbr")),
+        "div_yield_pct": _parse_float(infos.get("dividendYieldRatio")),
+        "target_price": _parse_float(consensus.get("priceTargetMean")),
+    }
+
+
+def enrich_and_score_stock(stock: StockBriefingMetrics, fin: dict[str, float | None]) -> StockBriefingMetrics:
+    per = fin.get("per")
+    cns_per = fin.get("cns_per")
+    pbr = fin.get("pbr")
+    div_yield_pct = fin.get("div_yield_pct")
+    target_price = fin.get("target_price")
+    target_upside_pct = (
+        (target_price / stock.close - 1.0) * 100.0
+        if (target_price and stock.close > 0 and target_price > stock.close * 0.5)
+        else None
+    )
+
+    eff_per = cns_per if (cns_per is not None and cns_per > 0) else (per if (per is not None and per > 0) else None)
+    is_growth_sector = stock.sector in ("제약/바이오/헬스케어", "2차전지/전고체", "기계/로봇/자동화")
+    per_cutoff = 18.0 if is_growth_sector else 13.0
+
+    # Strict financial undervaluation: requires actual low PER/cnsPER or low PBR (not just target upside)
+    is_undervalued = False
+    value_score = 0.0
+    if eff_per is not None:
+        if eff_per <= per_cutoff * 0.80:
+            is_undervalued = True
+            value_score += 30.0
+        elif eff_per <= per_cutoff:
+            is_undervalued = True
+            value_score += 22.0
+        elif eff_per <= per_cutoff * 1.35:
+            value_score += 10.0
+
+    if pbr is not None and pbr > 0:
+        if pbr <= 0.65:
+            is_undervalued = True
+            value_score += 24.0
+        elif pbr <= 1.05:
+            is_undervalued = True
+            value_score += 16.0
+        elif pbr <= 1.45:
+            value_score += 8.0
+
+    if target_upside_pct is not None:
+        if target_upside_pct >= 35.0:
+            value_score += 16.0
+            if (eff_per is not None and eff_per <= per_cutoff * 1.25) or (pbr is not None and pbr <= 1.35):
+                is_undervalued = True
+        elif target_upside_pct >= 22.0:
+            value_score += 10.0
+        elif target_upside_pct >= 12.0:
+            value_score += 5.0
+
+    if div_yield_pct is not None and div_yield_pct >= 2.5:
+        value_score += min(8.0, div_yield_pct * 2.0)
+
+    # Smart-money score: recognizes Dual buying, Institutional unilateral accumulation (Orion style), or Foreign buying
+    best_intensity = max(
+        stock.net_5d_intensity_pct,
+        stock.inst_5d_intensity_pct * 0.95 if stock.inst_buy_days_5d >= 3 else stock.inst_5d_intensity_pct * 0.75,
+        stock.for_5d_intensity_pct * 0.90 if stock.for_buy_days_5d >= 3 else stock.for_5d_intensity_pct * 0.75,
+        0.0,
+    )
+    best_amount_eok = max(
+        stock.net_5d_krw / 1e8,
+        (stock.inst_5d_krw / 1e8) * 0.90,
+        (stock.for_5d_krw / 1e8) * 0.88,
+        0.0,
+    )
+    consistency_bonus = (
+        stock.dual_buy_days_5d * 4.5
+        + max(stock.inst_buy_days_5d, stock.for_buy_days_5d) * 3.2
+    )
+    flow_score = min(40.0, best_intensity * 1.6) + min(22.0, best_amount_eok * 0.12) + consistency_bonus
+
+    # Technical turn-up & early knee score
+    tech_score = 0.0
+    if stock.is_turnup:
+        tech_score += 18.0
+    elif stock.close >= stock.sma20:
+        tech_score += 8.0
+    else:
+        tech_score -= 15.0
+
+    if stock.sma20_slope_5d_pct > 0:
+        tech_score += min(12.0, stock.sma20_slope_5d_pct * 3.5)
+    if stock.ema45_slope_5d_pct > 0:
+        tech_score += min(10.0, stock.ema45_slope_5d_pct * 3.5)
+    if stock.is_early_knee:
+        tech_score += 12.0
+    else:
+        tech_score -= 15.0
+
+    pick_score = flow_score * 0.48 + value_score * 0.35 + tech_score * 0.45
+
+    if is_undervalued and (stock.inst_5d_krw > 0 or stock.for_5d_krw > 0):
+        if stock.inst_5d_krw > 0 and stock.for_5d_krw <= 0:
+            pick_tag = "💰 저평가·기관매집"
+        elif stock.for_5d_krw > 0 and stock.inst_5d_krw <= 0:
+            pick_tag = "💰 저평가·외인매집"
+        else:
+            pick_tag = "💎 저평가·양매수"
+    elif stock.for_5d_krw > 0 and stock.inst_5d_krw > 0:
+        pick_tag = "🔥 외인·기관 양매수"
+    elif stock.inst_5d_krw > 0:
+        pick_tag = "🏛️ 기관 집중수급"
+    elif stock.for_5d_krw > 0:
+        pick_tag = "🌍 외인 집중수급"
+    else:
+        pick_tag = "📐 재무저평가·턴업"
+
+    return replace(
+        stock,
+        per=per,
+        cns_per=cns_per,
+        pbr=pbr,
+        div_yield_pct=div_yield_pct,
+        target_price=target_price,
+        target_upside_pct=target_upside_pct,
+        is_undervalued=is_undervalued,
+        pick_tag=pick_tag,
+        pick_score=pick_score,
+        value_score=value_score,
+        flow_score=flow_score,
+    )
+
+
+def select_sector_picks(
+    candidates: list[StockBriefingMetrics],
+    picks_per_sector: int = 2,
+) -> list[StockBriefingMetrics]:
+    if not candidates or picks_per_sector <= 0:
+        return []
+
+    # Strictly prefer stocks that are turning up (or above 20MA) in the early knee zone
+    viable = [
+        c for c in candidates
+        if c.is_turnup
+        and c.dist_sma200_pct <= 36.0
+        and (c.net_5d_krw > 0 or c.inst_5d_krw > 0 or c.for_5d_krw > 0 or c.is_undervalued)
+    ]
+    if len(viable) < picks_per_sector:
+        fallback = [
+            c for c in candidates
+            if c not in viable
+            and c.close >= c.sma20 * 0.99
+            and c.sma20_slope_5d_pct >= -0.5
+            and c.dist_sma200_pct <= 38.0
+        ]
+        viable.extend(fallback)
+    if not viable:
+        viable = list(candidates)
+
+    # Slot 1: Best smart-money + trend leader
+    by_flow = sorted(
+        viable,
+        key=lambda x: (x.flow_score + (15.0 if x.is_turnup else 0.0) + x.value_score * 0.25),
+        reverse=True,
+    )
+    selected: list[StockBriefingMetrics] = [by_flow[0]]
+    if picks_per_sector == 1 or len(viable) == 1:
+        return selected
+
+    remaining = [c for c in viable if c.symbol.code != selected[0].symbol.code]
+    # Slot 2: Best undervalued + smart-money / turn-up pick
+    by_val = sorted(
+        remaining,
+        key=lambda x: (
+            (30.0 if x.is_undervalued else 0.0)
+            + x.value_score * 0.70
+            + x.flow_score * 0.45
+            + (12.0 if x.is_turnup else 0.0)
+        ),
+        reverse=True,
+    )
+    for item in by_val:
+        if len(selected) >= picks_per_sector:
+            break
+        selected.append(item)
+
+    return selected
+
+
+def build_morning_briefing_from_metrics(
+    stocks: list[StockBriefingMetrics],
+    integration_fetcher=None,
+    top_sectors_count: int = 3,
+    picks_per_sector: int = 2,
+    as_of_date: str | None = None,
+) -> MorningBriefingReport:
+    if not stocks:
+        return MorningBriefingReport(
+            as_of_date=as_of_date or datetime.now(KST).strftime("%Y-%m-%d"),
+            market_regime="CHOP (관망)",
+            regime_desc="데이터 점검 필요",
+            total_scanned=0,
+            universe_sma20_breadth_pct=0.0,
+            universe_ema45_breadth_pct=0.0,
+            universe_avg_sma20_slope_pct=0.0,
+            universe_avg_ema45_slope_pct=0.0,
+            leading_sectors=[],
+            lagging_sectors=[],
+            selected_picks=[],
+        )
+
+    total = len(stocks)
+    basis_date = as_of_date or max(s.basis_date for s in stocks)
+    if len(basis_date) == 8 and basis_date.isdigit():
+        basis_date = f"{basis_date[:4]}-{basis_date[4:6]}-{basis_date[6:]}"
+
+    sma20_up_cnt = sum(1 for s in stocks if s.is_turnup)
+    ema45_up_cnt = sum(1 for s in stocks if s.close > s.ema45 and s.ema45_slope_5d_pct > 0)
+    univ_sma20_breadth = sma20_up_cnt / total * 100.0
+    univ_ema45_breadth = ema45_up_cnt / total * 100.0
+    univ_sma20_slope = sum(s.sma20_slope_5d_pct for s in stocks) / total
+    univ_ema45_slope = sum(s.ema45_slope_5d_pct for s in stocks) / total
+
+    if univ_sma20_breadth >= 55.0 and univ_ema45_breadth >= 52.0:
+        market_regime = "BULL (상승장)"
+        regime_desc = "추세 확산 · 주도섹터 눌림 적극 공략"
+    elif univ_sma20_breadth >= 32.0 or univ_ema45_breadth >= 38.0:
+        market_regime = "CHOP (순환매)"
+        regime_desc = "지수 혼조 · 초입 주도섹터 선별 타격"
+    elif univ_sma20_breadth >= 20.0:
+        market_regime = "CHOP (선별장)"
+        regime_desc = "지수 압축 · 수급·저평가 주도주 집중"
+    else:
+        market_regime = "BEAR (하락방어)"
+        regime_desc = "수급 위축 · 현금확대 및 보수적 대응"
+
+    by_sector: dict[str, list[StockBriefingMetrics]] = {}
+    for s in stocks:
+        if s.sector == "기타산업":
+            continue
+        by_sector.setdefault(s.sector, []).append(s)
+
+    sector_summaries: list[SectorBriefingSummary] = []
+    for sec, items in by_sector.items():
+        if len(items) < 4:
+            continue
+        n = len(items)
+        turnup_cnt = sum(1 for x in items if x.is_turnup)
+        turnup_pct = turnup_cnt / n * 100.0
+        early_cnt = sum(1 for x in items if x.is_turnup and x.is_early_knee)
+        early_pct = early_cnt / n * 100.0
+
+        # Smart money breadth: combined net buying OR consistent 3+ day institutional/foreign accumulation
+        sm_cnt = sum(
+            1 for x in items
+            if x.net_5d_krw > 0
+            or (x.inst_5d_krw > 0 and x.inst_buy_days_5d >= 3)
+            or (x.for_5d_krw > 0 and x.for_buy_days_5d >= 3)
+        )
+        sm_breadth_pct = sm_cnt / n * 100.0
+
+        # Compute trend slope from the early-cycle knee pool so overheated (+50% above 200MA) outliers don't distort
+        early_pool = [x for x in items if x.is_early_knee] or items
+        sorted_by_slope = sorted(early_pool, key=lambda x: x.sma20_slope_5d_pct, reverse=True)
+        top_half = sorted_by_slope[: max(3, min(6, (len(early_pool) + 1) // 2))]
+        avg_sma20_slp = sum(x.sma20_slope_5d_pct for x in top_half) / len(top_half)
+        avg_ema45_slp = sum(x.ema45_slope_5d_pct for x in top_half) / len(top_half)
+        avg_dist200 = sum(x.dist_sma200_pct for x in items) / n
+
+        for_5d = sum(x.for_5d_krw for x in items)
+        inst_5d = sum(x.inst_5d_krw for x in items)
+        net_5d = for_5d + inst_5d
+        avg_intensity = sum(
+            min(25.0, max(-10.0, max(x.net_5d_intensity_pct, x.inst_5d_intensity_pct * 0.85)))
+            for x in top_half
+        ) / len(top_half)
+
+        if for_5d > 0 and inst_5d > 0:
+            driver_label = "외인·기관 동반유입"
+        elif inst_5d > 0 and inst_5d >= abs(for_5d) * 0.4:
+            driver_label = "기관 주도 매집"
+        elif for_5d > 0:
+            driver_label = "외인 주도 매집"
+        else:
+            driver_label = "선별 수급 유입"
+
+        early_sm_cnt = sum(
+            1 for x in items
+            if x.is_turnup and x.is_early_knee and (x.net_5d_krw > 0 or x.inst_5d_krw > 0 or x.for_5d_krw > 0)
+        )
+        overheat_penalty = max(0.0, (avg_dist200 - 25.0) * 1.2)
+        downtrend_penalty = 18.0 if (avg_sma20_slp < 0 and avg_ema45_slp < 0) else 0.0
+        early_score = (
+            early_pct * 0.40
+            + turnup_pct * 0.25
+            + min(10, early_sm_cnt) * 4.2
+            + sm_breadth_pct * 0.20
+            + avg_intensity * 1.1
+            + avg_sma20_slp * 2.5
+            + avg_ema45_slp * 2.0
+            - overheat_penalty
+            - downtrend_penalty
+        )
+
+        sector_summaries.append(
+            SectorBriefingSummary(
+                sector=sec,
+                stock_count=n,
+                turnup_count=turnup_cnt,
+                turnup_breadth_pct=turnup_pct,
+                early_turnup_pct=early_pct,
+                smart_money_breadth_pct=sm_breadth_pct,
+                avg_sma20_slope_pct=avg_sma20_slp,
+                avg_ema45_slope_pct=avg_ema45_slp,
+                avg_dist_sma200_pct=avg_dist200,
+                for_5d_krw=for_5d,
+                inst_5d_krw=inst_5d,
+                net_5d_krw=net_5d,
+                flow_intensity_pct=avg_intensity,
+                flow_driver_label=driver_label,
+                early_sector_score=early_score,
+            )
+        )
+
+    sector_summaries.sort(key=lambda s: s.early_sector_score, reverse=True)
+    leading = sector_summaries[:top_sectors_count]
+    lagging = list(reversed(sector_summaries[-2:])) if len(sector_summaries) > top_sectors_count else []
+
+    enriched_leading: list[SectorBriefingSummary] = []
+    all_selected_picks: list[StockBriefingMetrics] = []
+
+    for sec_summary in leading:
+        sec_stocks = by_sector.get(sec_summary.sector, [])
+        enriched_stocks: list[StockBriefingMetrics] = []
+        for st in sec_stocks:
+            fin_data = integration_fetcher(st.symbol.code) if integration_fetcher else {}
+            enriched_stocks.append(enrich_and_score_stock(st, fin_data or {}))
+
+        picks = select_sector_picks(enriched_stocks, picks_per_sector=picks_per_sector)
+        enriched_leading.append(replace(sec_summary, top_picks=picks))
+        all_selected_picks.extend(picks)
+
+    return MorningBriefingReport(
+        as_of_date=basis_date,
+        market_regime=market_regime,
+        regime_desc=regime_desc,
+        total_scanned=total,
+        universe_sma20_breadth_pct=univ_sma20_breadth,
+        universe_ema45_breadth_pct=univ_ema45_breadth,
+        universe_avg_sma20_slope_pct=univ_sma20_slope,
+        universe_avg_ema45_slope_pct=univ_ema45_slope,
+        leading_sectors=enriched_leading,
+        lagging_sectors=lagging,
+        selected_picks=all_selected_picks,
+    )
+
+
+def _fmt_eok(krw: float) -> str:
+    eok = krw / 1e8
+    if abs(eok) >= 10:
+        return f"{eok:+,.0f}억"
+    return f"{eok:+,.1f}억"
+
+
+def _fmt_flow_detail(pick: StockBriefingMetrics) -> str:
+    f_str = _fmt_eok(pick.for_5d_krw)
+    i_str = _fmt_eok(pick.inst_5d_krw)
+    return f"외인 {f_str} · 기관 {i_str}"
+
+
+def _fmt_valuation_line(pick: StockBriefingMetrics) -> str:
+    parts: list[str] = []
+    if pick.cns_per is not None and pick.cns_per > 0:
+        parts.append(f"추정PER {pick.cns_per:.1f}배")
+    elif pick.per is not None and pick.per > 0:
+        parts.append(f"PER {pick.per:.1f}배")
+    if pick.pbr is not None and pick.pbr > 0:
+        parts.append(f"PBR {pick.pbr:.2f}배")
+    if not parts and pick.div_yield_pct is not None and pick.div_yield_pct > 0:
+        parts.append(f"배당 {pick.div_yield_pct:.1f}%")
+    return " · ".join(parts) if parts else "재무 컨센 집계중"
+
+
+def render_morning_briefing(report: MorningBriefingReport) -> str:
+    """Render Morning Sector & Stock Briefing optimized for iPhone 16 Pro display (~24 Korean chars/line)."""
+    regime_icon = "🟢" if "BULL" in report.market_regime else ("🟡" if "CHOP" in report.market_regime else "🔴")
+    blocks: list[str] = []
+
+    header_block = "\n".join([
+        f"🌅 <b>[08:50 주도섹터 모닝브리핑]</b>",
+        f"기준일 <code>{html.escape(report.as_of_date)}</code> ({report.total_scanned}종목)",
+        f"{regime_icon} <b>[{html.escape(report.market_regime)}]</b>",
+        f"<code>{html.escape(report.regime_desc)}</code>",
+    ])
+    blocks.append(header_block)
+
+    trend_block = "\n".join([
+        "📐 <b>시장 기축 추세 (일20·주9)</b>",
+        f"• 일봉20MA 턴업 <code>{report.universe_sma20_breadth_pct:.0f}%</code> ({report.universe_avg_sma20_slope_pct:+.2f}%)",
+        f"• 주봉9EMA 상회 <code>{report.universe_ema45_breadth_pct:.0f}%</code> ({report.universe_avg_ema45_slope_pct:+.2f}%)",
+    ])
+    blocks.append(trend_block)
+
+    if report.leading_sectors:
+        sec_lines = ["🔥 <b>주도·초입 섹터 Top 3</b>"]
+        for rank, sec in enumerate(report.leading_sectors, 1):
+            sec_lines.append(
+                f"<b>{rank}. {html.escape(sec.sector)}</b> ({sec.turnup_count}/{sec.stock_count} 턴업)"
+            )
+            sec_lines.append(
+                f"• 추세 <code>일20 {sec.avg_sma20_slope_pct:+.1f}% · 주9 {sec.avg_ema45_slope_pct:+.1f}%</code>"
+            )
+            sec_lines.append(
+                f"• 수급 <code>{html.escape(sec.flow_driver_label)} ({sec.smart_money_breadth_pct:.0f}%)</code>"
+            )
+        blocks.append("\n".join(sec_lines))
+
+    if report.lagging_sectors:
+        lag_lines = ["❄️ <b>소외·과열 주의 섹터</b>"]
+        for s in report.lagging_sectors[:2]:
+            lag_lines.append(f"• <code>{html.escape(s.sector)} ({s.turnup_count}/{s.stock_count} 턴업)</code>")
+        blocks.append("\n".join(lag_lines))
+
+    if report.selected_picks:
+        blocks.append("💎 <b>주도섹터 핵심 추천픽</b>\n<code>(외인·기관 수급 &amp; 재무 저평가)</code>")
+        for idx, pick in enumerate(report.selected_picks, 1):
+            url = html.escape(stock_url(pick.symbol), quote=True)
+            name_esc = html.escape(pick.symbol.name)
+            code_esc = html.escape(pick.symbol.code)
+            sec_short = html.escape(pick.sector.split("/")[0])
+            tag_esc = html.escape(pick.pick_tag)
+            s20_arr = "↑" if pick.sma20_slope_5d_pct >= 0 else "↓"
+            w9_arr = "↑" if pick.ema45_slope_5d_pct >= 0 else "↓"
+
+            card_lines = [
+                f"{idx}️⃣ <a href=\"{url}\"><b>{name_esc} ({code_esc})</b></a>",
+                f"• 분류 <code>{sec_short} · {tag_esc}</code>",
+                f"• 현재가 <code>{pick.close:,.0f}원</code> (200MA {pick.dist_sma200_pct:+.0f}%)",
+                f"• 수급 <code>{_fmt_flow_detail(pick)}</code>",
+                f"• 밸류 <code>{html.escape(_fmt_valuation_line(pick))}</code>",
+            ]
+            if pick.target_price and pick.target_upside_pct is not None and pick.target_upside_pct >= 10.0:
+                card_lines.append(
+                    f"• 목표가 <code>{pick.target_price:,.0f}원 ({pick.target_upside_pct:+.0f}% 여력)</code>"
+                )
+            card_lines.append(
+                f"• 추세 <code>일20 {pick.sma20_slope_5d_pct:+.1f}%{s20_arr} · 주9 {pick.ema45_slope_5d_pct:+.1f}%{w9_arr}</code>"
+            )
+            blocks.append("\n".join(card_lines))
+
+    footer_block = "\n".join([
+        "🧭 <b>트레이딩 가이드 (3년 검증)</b>",
+        "• 진입 <code>일봉 20MA 지지·양봉 분할접근</code>",
+        "• 반익 <code>+4.0% 도달시 50% 수익확정</code>",
+        "• 홀딩 <code>잔량 본절(+0.5%)후 주봉9EMA</code>",
+        "※ 정보제공 목적 추천이며 자동매매 없음",
+    ])
+    blocks.append(footer_block)
+
+    return "\n\n".join(blocks)
+
+
+class NaverMorningDataFetcher:
+    def __init__(self, timeout: float = 8.0, user_agent: str = "Mozilla/5.0 KRXStockScanner/0.1") -> None:
+        self.timeout = timeout
+        self.headers = {"User-Agent": user_agent}
+
+    def fetch_raw_bars_and_trend(self, symbol: Symbol) -> StockBriefingMetrics | None:
+        code = symbol.code
+        url_chart = f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count=220&requestType=0"
+        req_chart = urllib.request.Request(url_chart, headers=self.headers)
+        with urllib.request.urlopen(req_chart, timeout=self.timeout) as resp:
+            xml_text = resp.read().decode("euc-kr", errors="ignore")
+        root = ET.fromstring(xml_text)
+        raw_bars: list[tuple[str, float, float, float, float, float]] = []
+        for item in root.findall(".//item"):
+            parts = item.attrib.get("data", "").split("|")
+            if len(parts) < 6:
+                continue
+            raw_bars.append((
+                parts[0],
+                float(parts[1]),
+                float(parts[2]),
+                float(parts[3]),
+                float(parts[4]),
+                float(parts[5]),
+            ))
+
+        url_trend = f"https://m.stock.naver.com/api/stock/{code}/trend?pageSize=20"
+        req_trend = urllib.request.Request(url_trend, headers=self.headers)
+        with urllib.request.urlopen(req_trend, timeout=self.timeout) as resp:
+            trend_rows = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        if not isinstance(trend_rows, list):
+            trend_rows = []
+
+        return compute_stock_metrics_from_raw(symbol, raw_bars, trend_rows)
+
+    def fetch_integration(self, code: str) -> dict[str, float | None]:
+        url = f"https://m.stock.naver.com/api/stock/{code}/integration"
+        req = urllib.request.Request(url, headers=self.headers)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            return parse_integration_payload(payload)
+        except Exception:
+            return {}
+
+
+def generate_live_morning_briefing(
+    symbols: list[Symbol],
+    settings: dict | None = None,
+    max_workers: int = 16,
+) -> MorningBriefingReport:
+    cfg = (settings or {}).get("morning_briefing", {})
+    top_sectors = int(cfg.get("top_sectors", 3))
+    picks_per_sector = int(cfg.get("picks_per_sector", 2))
+    naver_cfg = (settings or {}).get("naver", {})
+    fetcher = NaverMorningDataFetcher(
+        timeout=float(naver_cfg.get("request_timeout_seconds", 10.0)),
+        user_agent=str(naver_cfg.get("user_agent", "Mozilla/5.0 KRXStockScanner/0.1")),
+    )
+
+    by_code: dict[str, Symbol] = {s.code: s for s in symbols}
+    for code, name, market, _sector in MORNING_EXTRA_BELLWETHERS:
+        if code not in by_code:
+            by_code[code] = Symbol(code=code, name=name, market=market)
+
+    merged_symbols = list(by_code.values())
+    metrics_list: list[StockBriefingMetrics] = []
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = {pool.submit(fetcher.fetch_raw_bars_and_trend, sym): sym for sym in merged_symbols}
+        for fut in as_completed(futs):
+            try:
+                res = fut.result()
+                if res is not None:
+                    metrics_list.append(res)
+            except Exception:
+                continue
+
+    return build_morning_briefing_from_metrics(
+        stocks=metrics_list,
+        integration_fetcher=fetcher.fetch_integration,
+        top_sectors_count=top_sectors,
+        picks_per_sector=picks_per_sector,
+    )

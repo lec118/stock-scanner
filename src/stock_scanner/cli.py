@@ -182,6 +182,50 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
     return scan_once, store, tracker
 
 
+def make_morning_briefing_once(root: Path, settings: dict):
+    from stock_scanner.morning_briefing import generate_live_morning_briefing, render_morning_briefing
+
+    symbols_path = resolve(root, settings["scanner"]["symbols_file"])
+    db_path = resolve(root, settings["scanner"]["database"])
+    store = Store(db_path)
+
+    telegram_config = settings.get("telegram", {})
+    sender = None
+    if telegram_config.get("enabled"):
+        sender = TelegramSender(env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID"))
+
+    def briefing_once() -> bool:
+        symbols = load_symbols(symbols_path) if symbols_path.exists() else []
+        today = datetime.now(KST).date()
+        briefing_id = f"MORNING_BRIEFING:KRX:{today.isoformat()}"
+        if store.alert_exists(briefing_id):
+            print(json.dumps({"job": "KRX_MORNING_BRIEFING", "status": "already_sent", "date": today.isoformat()}))
+            return True
+
+        report = generate_live_morning_briefing(symbols, settings=settings)
+        if report.total_scanned == 0:
+            print(json.dumps({"job": "KRX_MORNING_BRIEFING", "status": "no_data", "date": today.isoformat()}))
+            return False
+
+        message = render_morning_briefing(report)
+        if sender:
+            delivery = sender.send(message)
+            store.record_alert(briefing_id, "sent" if delivery.ok else "failed", delivery.detail)
+            print(json.dumps({
+                "job": "KRX_MORNING_BRIEFING",
+                "status": "sent" if delivery.ok else "failed",
+                "scanned": report.total_scanned,
+                "picks": [p.symbol.name for p in report.selected_picks],
+            }, ensure_ascii=False))
+            return delivery.ok
+        else:
+            print(message)
+            print()
+            store.record_alert(briefing_id, "stdout", "telegram disabled")
+            return True
+
+    return briefing_once, store
+
 
 def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
     target_market = getattr(args, "market", "all").lower()
@@ -195,14 +239,24 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
 
     target_timeframe = getattr(args, "timeframe", "daily").lower()
     timeframes = ["daily", "weekly"] if target_timeframe == "all" else [target_timeframe]
-    if "us" in markets and any(tf == "monthly" for tf in timeframes):
-        print("Monthly scans currently support KRX only", file=sys.stderr)
-        return 2
+    if "us" in markets and any(tf in ("monthly", "morning") for tf in timeframes):
+        if target_market == "us":
+            print("Morning/Monthly scans currently support KRX only", file=sys.stderr)
+            return 2
+        markets = [m for m in markets if m != "us"]
 
     if args.once:
         all_success = True
         for market in markets:
             for tf in timeframes:
+                if tf == "morning":
+                    briefing_once, store_mb = make_morning_briefing_once(root, settings)
+                    try:
+                        if not briefing_once():
+                            all_success = False
+                    finally:
+                        store_mb.close()
+                    continue
                 scan_once, store, tracker = make_scan_once(root, settings, market=market, timeframe=tf)
                 try:
                     if not scan_once():
@@ -215,6 +269,18 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
     jobs: list[DailyJob] = []
     resources = []
     try:
+        if "krx" in markets and bool(settings.get("morning_briefing", {}).get("enabled", True)):
+            mb_cfg = settings.get("morning_briefing", {})
+            briefing_once, store_mb = make_morning_briefing_once(root, settings)
+            resources.append((store_mb, None))
+            jobs.append(DailyJob(
+                name="KRX_MORNING_BRIEFING",
+                scan_once=briefing_once,
+                hour=int(mb_cfg.get("hour", 8)),
+                minute=int(mb_cfg.get("minute", 50)),
+                weekdays=frozenset({0, 1, 2, 3, 4}),
+            ))
+
         for market in markets:
             scan_once, store, tracker = make_scan_once(root, settings, market=market, timeframe="daily")
             resources.append((store, tracker))
@@ -267,7 +333,8 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
         run_daily_jobs(jobs, int(settings.get("scanner", {}).get("poll_seconds", 60)))
     finally:
         for store, tracker in resources:
-            tracker.close()
+            if tracker is not None:
+                tracker.close()
             store.close()
     return 0
 
@@ -413,7 +480,7 @@ def parser() -> argparse.ArgumentParser:
     sync.add_argument("--code")
     run = commands.add_parser("run", help="scan and optionally send alerts")
     run.add_argument("--market", choices=["krx", "us", "all"], default="all", help="target market (krx, us, or all)")
-    run.add_argument("--timeframe", choices=["daily", "weekly", "monthly", "all"], default="daily", help="scan timeframe: daily, weekly, monthly, or all")
+    run.add_argument("--timeframe", choices=["morning", "daily", "weekly", "monthly", "all"], default="daily", help="scan timeframe: morning, daily, weekly, monthly, or all")
     run.add_argument("--once", action="store_true")
     imported = commands.add_parser("import-csv", help="import verified historical bars")
     imported.add_argument("path")

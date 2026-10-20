@@ -153,21 +153,21 @@ def render_telegram(result: Evaluation) -> str:
                 f"EMA50 {_number(evidence.get('ema50'), price_digits, curr_prefix)}"
             )
         lines.extend([
-            f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가: <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code> (당일 <code>+{_number(evidence.get('signal_change_pct'))}%</code>)",
+            f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가: <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code> (<code>+{_number(evidence.get('signal_change_pct'))}%</code>)",
             f"• 이평선 정배열: <code>{ma_stack_str}</code>",
         ])
         if evidence.get("ignition_date"):
             lines.append(
-                f"• 수급건조 눌림: <code>기준봉({html.escape(str(evidence.get('ignition_date')))}, +{_number(evidence.get('ignition_change_pct'))}%, {_number(evidence.get('ignition_value_ratio'))}x)</code> 후 <code>{int(evidence.get('pullback_bars', 0))}일</code> 거래량 급감(최저 <code>{_number(float(evidence.get('vol_dry_ratio', 0)) * 100, 1)}%</code>)"
+                f"• 수급건조 눌림: <code>기준봉({html.escape(str(evidence.get('ignition_date')))}, +{_number(evidence.get('ignition_change_pct'))}%, {_number(evidence.get('ignition_value_ratio'))}x)</code> → <code>{int(evidence.get('pullback_bars', 0))}일</code> 수축(<code>{_number(float(evidence.get('vol_dry_ratio', 0)) * 100, 1)}%</code>)"
             )
         if evidence.get("w_support_line"):
             lines.append(
-                f"• 짝궁뎅이 쌍바닥: <code>{html.escape(str(evidence.get('w_support_line')))}</code> 지지 · 좌측 저점(<code>{html.escape(str(evidence.get('left_low_date', '-')))}</code>) 대비 우측 저점 <code>+{_number(evidence.get('higher_low_pct'))}%</code> 상승 · 거래량 <code>{_number(float(evidence.get('right_left_vol_ratio', 0)) * 100, 0)}%</code> 수축"
+                f"• 짝궁뎅이 쌍바닥: <code>{html.escape(str(evidence.get('w_support_line')))}</code> 지지 · 우측저점 <code>+{_number(evidence.get('higher_low_pct'))}%</code> · 거래량 <code>{_number(float(evidence.get('right_left_vol_ratio', 0)) * 100, 0)}%</code> 수축"
             )
         lines.extend([
-            f"• 🎯 1차 반익절(50%): <code>{_number(evidence.get('tp1_price'), price_digits, curr_prefix)} (+{_number(evidence.get('tp1_pct', 2.0), 1)}%)</code> 도달 시 절반 수익 확정",
-            f"• 🛡️ 본절래칫(BEP): 1차 반익절 즉시 잔량 손절가를 <code>{_number(evidence.get('bep_price'), price_digits, curr_prefix)} (+{_number(evidence.get('bep_offset_pct', 0.3), 1)}%)</code>로 격상 (손실 확률 0% 잠금)",
-            f"• 🚀 2차 추세러너(50%): 일봉 종가 <code>SMA20 ({_number(evidence.get('runner_sma20', evidence.get('sma20')), price_digits, curr_prefix)})</code> 이탈 전까지 중기 추세 홀딩 (+10% 이상 시 EMA9 트레일링)",
+            f"• 🎯 1차 반익절(50%): <code>{_number(evidence.get('tp1_price'), price_digits, curr_prefix)} (+{_number(evidence.get('tp1_pct', 4.0), 1)}%)</code>",
+            f"• 🛡️ 본절래칫(BEP): <code>{_number(evidence.get('bep_price'), price_digits, curr_prefix)} (+{_number(evidence.get('bep_offset_pct', 0.5), 1)}%)</code> 손실 0% 잠금",
+            f"• 🚀 2차 추세러너(50%): <code>일봉20MA({_number(evidence.get('runner_sma20', evidence.get('sma20')), price_digits, curr_prefix)})·주봉9EMA</code> 추세 홀딩",
             "※ 당일 종가마감 기준 추천이며 자동 주문은 실행하지 않습니다.",
         ])
     elif result.stage == "DAILY_WATCH":

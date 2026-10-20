@@ -155,8 +155,8 @@ maximum_stop_distance_pct = 0.065
 minimum_visible_rr = 1.20
 maximum_chase_atr = 0.45
 maximum_chase_pct = 0.025
-tp1_pct = 0.020
-bep_offset_pct = 0.003
+tp1_pct = 0.040
+bep_offset_pct = 0.005
 s_grade_vol_dry_ratio = 0.40
 s_grade_maximum_stop_distance_pct = 0.05
 
@@ -164,6 +164,13 @@ s_grade_maximum_stop_distance_pct = 0.05
 max_signal_change_pct = 0.080
 maximum_stop_distance_pct = 0.080
 max_candle_sma20_gap_pct = 0.120
+
+[morning_briefing]
+enabled = true
+hour = 8
+minute = 50
+top_sectors = 3
+picks_per_sector = 2
 
 [strategy2]
 enabled = false
