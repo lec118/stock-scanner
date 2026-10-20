@@ -18,6 +18,8 @@ from stock_scanner.strategies.common import (
     bullish_body_share,
     check_175m_ma_alignment,
     close_location,
+    detect_daily_vcp_breakout_ohlcv,
+    has_pullback_distribution as _has_pullback_distribution,
     nearest_resistance,
     optional_fraction,
     reward_risk,
@@ -25,31 +27,6 @@ from stock_scanner.strategies.common import (
 )
 
 STAGE = "DAILY_MEDIUM_SWING"
-
-
-def _has_pullback_distribution(
-    rows: Sequence[Bar],
-    act_values: Sequence[float],
-    start_idx: int,
-    end_idx: int,
-    median_20d_val: float,
-) -> bool:
-    """David Ryan Section 12: Reject pullback if high-volume bearish distribution bars occurred."""
-    if median_20d_val <= 0 or start_idx >= end_idx:
-        return False
-    moderate_dist_count = 0
-    for k in range(start_idx, end_idx):
-        bar = rows[k]
-        prev_c = rows[k - 1].close if k >= 1 else bar.open
-        if prev_c <= 0 or bar.close >= bar.open:
-            continue
-        chg_pct = (bar.close - prev_c) / prev_c
-        vol_ratio = act_values[k] / median_20d_val
-        if (chg_pct <= -0.030 and vol_ratio >= 1.35) or (chg_pct <= -0.040 and vol_ratio >= 1.20):
-            return True
-        if chg_pct <= -0.015 and vol_ratio >= 1.15:
-            moderate_dist_count += 1
-    return moderate_dist_count >= 2
 
 
 def _find_dried_turnup(
@@ -253,6 +230,50 @@ def _find_higher_low_w(
     return None
 
 
+def _find_vcp_breakout(
+    rows: Sequence[Bar],
+    act_values: Sequence[float],
+    ema9: Sequence[float | None],
+    sma20: Sequence[float | None],
+    ema50: Sequence[float | None],
+    sma200: Sequence[float | None],
+    config: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Detect Pattern C: Momentum Masters (Minervini/Ryan/Zanger/Ritchie II) VCP Tight Box Breakout."""
+    if not config.get("enable_vcp_breakout", True):
+        return None
+
+    max_base_range = float(optional_fraction(config, "max_vcp_base_range_pct", 0.14) or 0.14)
+    max_pivot_chase = float(optional_fraction(config, "max_vcp_pivot_chase_pct", 0.045) or 0.045)
+    max_right_dry = float(optional_fraction(config, "max_vcp_right_dry_ratio", 0.80) or 0.80)
+    min_brk_vol = float(config.get("min_vcp_breakout_vol_ratio", 1.35))
+    min_prev_exp = float(config.get("min_vcp_prev_vol_expansion", 1.25))
+    reject_dist = bool(config.get("reject_pullback_distribution", True))
+
+    s200_last = float(sma200[-1]) if sma200[-1] is not None else None
+    s200_prev20 = float(sma200[-21]) if len(sma200) >= 21 and sma200[-21] is not None else None
+
+    return detect_daily_vcp_breakout_ohlcv(
+        opens=[r.open for r in rows],
+        highs=[r.high for r in rows],
+        lows=[r.low for r in rows],
+        closes=[r.close for r in rows],
+        vals=act_values,
+        ema9_last=float(ema9[-1]) if ema9[-1] is not None else None,
+        sma20_last=float(sma20[-1]) if sma20[-1] is not None else None,
+        sma20_prev5=float(sma20[-6]) if len(sma20) >= 6 and sma20[-6] is not None else None,
+        ema50_last=float(ema50[-1]) if ema50[-1] is not None else None,
+        sma200_last=s200_last,
+        sma200_prev20=s200_prev20,
+        max_base_range_pct=max_base_range,
+        max_pivot_chase_pct=max_pivot_chase,
+        max_right_dry_ratio=max_right_dry,
+        min_breakout_vol_ratio=min_brk_vol,
+        min_prev_vol_expansion=min_prev_exp,
+        reject_distribution=reject_dist,
+    )
+
+
 def evaluate(
     symbol: Symbol, daily: Sequence[Bar], config: dict[str, Any], session_date: date,
 ) -> Evaluation | None:
@@ -358,19 +379,20 @@ def evaluate(
     if turnup_vol_expansion < min_turnup_vol_exp:
         return None
 
-    # 3. Pattern Detection (Pattern A: Dried Turn-Up, Pattern B: Higher-Low W)
+    # 3. Pattern Detection (Pattern C: VCP Breakout, Pattern A: Dried Turn-Up, Pattern B: Higher-Low W)
     try:
+        vcp_match = _find_vcp_breakout(rows, act_values, ema9, sma20, ema50, sma200, config)
         dried_match = _find_dried_turnup(rows, act_values, ema9, sma20, config)
         w_match = _find_higher_low_w(rows, act_values, ema9, sma20, ema50, config)
     except (TypeError, ValueError, OverflowError):
         return None
 
-    if dried_match is None and w_match is None:
+    matched_list = [m for m in (vcp_match, dried_match, w_match) if m is not None]
+    if not matched_list:
         return None
 
-    chosen = dried_match if dried_match is not None else w_match
-    assert chosen is not None
-    both_matched = dried_match is not None and w_match is not None
+    chosen = matched_list[0]
+    both_matched = len(matched_list) >= 2
 
     # 4. Stop-Loss & 2-Step Break-Even Ratchet Targets
     stop_buffer_atr = float(config.get("stop_buffer_atr", 0.10))
@@ -387,13 +409,21 @@ def evaluate(
     if stop_distance > max_stop_pct:
         return None
 
+    min_rr = float(config.get("minimum_visible_rr", 1.2))
     prior_high = max(r.high for r in rows[max(0, len(rows) - 35):-1])
     if prior_high > signal.close:
         resistance: float | None = prior_high
     else:
         resistance = nearest_resistance(rows[:-1], signal.close, lookback=60)
+
+    # For VCP pivot breakouts clearing their box, ignore minor intra-wick noise just above pivot
+    if chosen["pattern_type"] == "VCP_BREAKOUT" and resistance is not None:
+        min_meaningful_res = signal.close * (1.0 + stop_distance * min_rr)
+        if resistance < min_meaningful_res:
+            higher_candidates = [r.high for r in rows[-80:-1] if r.high >= min_meaningful_res]
+            resistance = min(higher_candidates) if higher_candidates else None
+
     rr = reward_risk(signal.close, stop, resistance)
-    min_rr = float(config.get("minimum_visible_rr", 1.2))
     if rr is not None and rr < min_rr:
         return None
 
@@ -409,13 +439,25 @@ def evaluate(
     strong = (
         both_matched
         or (
+            chosen["pattern_type"] == "VCP_BREAKOUT"
+            and float(chosen.get("base_range_pct", 14.0)) <= 11.0
+            and float(chosen.get("breakout_vol_ratio", 1.35)) >= 1.50
+        )
+        or (
             vol_dry_val <= float(config.get("s_grade_vol_dry_ratio", 0.40))
             and stop_distance <= float(config.get("s_grade_maximum_stop_distance_pct", 0.05))
             and close_location(signal) >= 0.70
         )
     )
 
-    if both_matched and dried_match is not None and w_match is not None:
+    if chosen["pattern_type"] == "VCP_BREAKOUT":
+        strategy_name = "#5 일봉 중기 VCP 박스 돌파"
+        reasons = [
+            f"{chosen['base_bars']}일 VCP 변동성 수축(진폭 {chosen['base_range_pct']:.1f}%, 우측 거래량 {chosen['vol_dry_ratio']:.0%}) 완성",
+            f"피벗 저항선({chosen['pivot_price']:,.0f}) 거래량 폭발({chosen['breakout_vol_ratio']:.2f}x) 상향 돌파",
+            f"2단계 파티 구간(20MA>50EMA) 정배열 · 세력 분배봉 0건 확인",
+        ]
+    elif both_matched and dried_match is not None and w_match is not None:
         strategy_name = "#5 일봉 중기 수급건조·쌍바닥 턴업"
         reasons = [
             f"선행 장대양봉 후 거래량 건조({dried_match['vol_dry_ratio']:.0%}) 눌림목 지지",
@@ -492,3 +534,4 @@ def evaluate(
         reasons=reasons,
         evidence=evidence,
     )
+

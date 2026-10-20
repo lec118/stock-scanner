@@ -32,45 +32,80 @@ def evaluate(
 
     signal_index = len(rows) - 1
     signal = rows[signal_index]
+    s20_last = float(s20[-1])
+    e50_last = float(e50[-1])
+    e9_last = float(e9[-1])
 
-    base_bars_count = int(config.get("base_bars_count", 6))
-    max_base_range_pct = float(config.get("max_base_range_pct", 0.22))
-    min_ignition_vol_ratio = float(config.get("minimum_signal_value_ratio", 1.60))
-
-    base_bars = rows[signal_index - base_bars_count : signal_index]
-    if len(base_bars) < 4:
+    # Check that 20W and 50W are not divergent (>20% apart) and price is above both
+    if not (signal.close > s20_last and signal.close > e50_last):
         return None
-
-    base_high = max(r.high for r in base_bars)
-    base_low = min(r.low for r in base_bars)
-    if base_low <= 0:
-        return None
-
-    base_range_pct = (base_high - base_low) / base_low
-    if base_range_pct > max_base_range_pct:
-        return None
-
-    prior_vols = [_activity(r) for r in rows[signal_index - 20 : signal_index - base_bars_count]]
-    med_prior_vol = median(prior_vols) if prior_vols else 1.0
-    base_vols = [_activity(r) for r in base_bars]
-    med_base_vol = median(base_vols) if base_vols else med_prior_vol
-    max_base_dry_ratio = float(config.get("max_base_dry_ratio", 0.92))
-    if med_prior_vol > 0 and (med_base_vol / med_prior_vol) > max_base_dry_ratio:
-        return None  # Volume didn't dry during compression
-
-    curr_vol = _activity(signal)
-    curr_vol_ratio = curr_vol / med_base_vol if med_base_vol > 0 else 1.0
-    candle_range = signal.high - signal.low
-    near_high = (signal.close - signal.low) / candle_range if candle_range > 0 else 0.5
-
-    # Breakout condition: closes above base high, above 20W and 50W, high volume
-    if not (signal.close > base_high and signal.close > s20[-1] and signal.close > e50[-1] and curr_vol_ratio >= min_ignition_vol_ratio and near_high >= 0.50):
-        return None
-
-    # Check that 20W and 50W are not divergent (>20% apart)
-    ma_gap_pct = abs(s20[-1] - e50[-1]) / e50[-1] if e50[-1] > 0 else 0.0
+    ma_gap_pct = abs(s20_last - e50_last) / e50_last if e50_last > 0 else 0.0
     if ma_gap_pct > 0.20:
         return None
+
+    candle_range = signal.high - signal.low
+    near_high = (signal.close - signal.low) / candle_range if candle_range > 0 else 0.5
+    if near_high < 0.50:
+        return None
+
+    configured_base = int(config.get("base_bars_count", 6))
+    max_base_range_pct = float(config.get("max_base_range_pct", 0.22))
+    min_ignition_vol_ratio = float(config.get("minimum_signal_value_ratio", 1.50))
+    max_base_dry_ratio = float(config.get("max_base_dry_ratio", 0.92))
+    max_chase_pct = float(config.get("max_breakout_chase_pct", 0.12))
+
+    curr_vol = _activity(signal)
+    candidate_windows: list[int] = []
+    for w in (configured_base, 4, 6, 8):
+        if w >= 4 and w not in candidate_windows:
+            candidate_windows.append(w)
+
+    matched_base: dict[str, Any] | None = None
+    for base_bars_count in candidate_windows:
+        if signal_index < base_bars_count + 4:
+            continue
+        base_bars = rows[signal_index - base_bars_count : signal_index]
+        base_high = max(r.high for r in base_bars)
+        base_low = min(r.low for r in base_bars)
+        if base_low <= 0:
+            continue
+
+        base_range_pct = (base_high - base_low) / base_low
+        if base_range_pct > max_base_range_pct:
+            continue
+
+        if not (base_high < signal.close <= base_high * (1.0 + max_chase_pct)):
+            continue
+
+        prior_slice = rows[max(0, signal_index - 20) : signal_index - base_bars_count]
+        prior_vols = [_activity(r) for r in prior_slice]
+        med_prior_vol = median(prior_vols) if prior_vols else 0.0
+        base_vols = [_activity(r) for r in base_bars]
+        med_base_vol = median(base_vols) if base_vols else med_prior_vol
+        if med_prior_vol > 0 and (med_base_vol / med_prior_vol) > max_base_dry_ratio:
+            continue
+
+        curr_vol_ratio = curr_vol / med_base_vol if med_base_vol > 0 else 1.0
+        if curr_vol_ratio < min_ignition_vol_ratio:
+            continue
+
+        matched_base = {
+            "base_weeks": base_bars_count,
+            "base_high": base_high,
+            "base_low": base_low,
+            "base_range_pct": base_range_pct,
+            "curr_vol_ratio": curr_vol_ratio,
+        }
+        break
+
+    if matched_base is None:
+        return None
+
+    base_bars_count = int(matched_base["base_weeks"])
+    base_high = float(matched_base["base_high"])
+    base_low = float(matched_base["base_low"])
+    base_range_pct = float(matched_base["base_range_pct"])
+    curr_vol_ratio = float(matched_base["curr_vol_ratio"])
 
     invalidation = base_low
     trigger = signal.close
@@ -87,9 +122,9 @@ def evaluate(
         "timeframe": "1w",
         "weekly_basis_date": signal.timestamp.date().isoformat(),
         "weekly_close": signal.close,
-        "ema9w": round(e9[-1], 2),
-        "sma20w": round(s20[-1], 2),
-        "ema50w": round(e50[-1], 2),
+        "ema9w": round(e9_last, 2),
+        "sma20w": round(s20_last, 2),
+        "ema50w": round(e50_last, 2),
         "base_weeks": base_bars_count,
         "base_range_pct": round(base_range_pct * 100, 1),
         "base_high": base_high,

@@ -7,10 +7,16 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
+from stock_scanner.indicators import ema, sma
 from stock_scanner.models import Symbol
 from stock_scanner.signals import stock_url
+from stock_scanner.strategies.common import (
+    detect_daily_vcp_breakout_ohlcv,
+    detect_weekly_base_breakout_ohlcv,
+)
 from stock_scanner.universe import get_stock_sector
 
 KST = timezone(timedelta(hours=9), name="KST")
@@ -80,6 +86,14 @@ class StockBriefingMetrics:
     rs_rating: int = 50
     has_distribution_day: bool = False
     vol_dry_turnup: bool = False
+    # Daily & Weekly VCP Box Breakout metrics (Momentum Masters)
+    is_daily_breakout: bool = False
+    is_weekly_breakout: bool = False
+    breakout_label: str = ""
+    breakout_pivot: float = 0.0
+    breakout_stop: float = 0.0
+    breakout_vol_ratio: float = 0.0
+    breakout_base_desc: str = ""
     is_undervalued: bool = False
     pick_tag: str = ""
     pick_score: float = 0.0
@@ -120,6 +134,8 @@ class MorningBriefingReport:
     leading_sectors: list[SectorBriefingSummary]
     lagging_sectors: list[SectorBriefingSummary]
     selected_picks: list[StockBriefingMetrics]
+    breakout_picks: list[StockBriefingMetrics] = field(default_factory=list)
+
 
 
 def normalize_sector(raw_sector: str, name: str) -> str:
@@ -177,30 +193,6 @@ def normalize_sector(raw_sector: str, name: str) -> str:
     return "기타산업"
 
 
-def _ema_series(values: list[float], period: int) -> list[float]:
-    if not values:
-        return []
-    k = 2.0 / (period + 1)
-    cur = values[0]
-    out = [cur]
-    for v in values[1:]:
-        cur = v * k + cur * (1.0 - k)
-        out.append(cur)
-    return out
-
-
-def _sma_series(values: list[float], period: int) -> list[float | None]:
-    out: list[float | None] = [None] * len(values)
-    if len(values) < period:
-        return out
-    rolling = sum(values[:period])
-    out[period - 1] = rolling / period
-    for i in range(period, len(values)):
-        rolling += values[i] - values[i - period]
-        out[i] = rolling / period
-    return out
-
-
 def _parse_int(val: object) -> int:
     if val is None:
         return 0
@@ -253,9 +245,14 @@ def compute_stock_metrics_from_raw(
     trend_rows: list[dict],
     raw_sector: str = "",
 ) -> StockBriefingMetrics | None:
+    # Filter out any pre-open placeholder bar with zero OHLC or zero volume
+    raw_bars = [b for b in raw_bars if b[1] > 0 and b[2] > 0 and b[3] > 0 and b[4] > 0 and b[5] > 0]
     if len(raw_bars) < 60:
         return None
     dates = [b[0] for b in raw_bars]
+    opens = [b[1] for b in raw_bars]
+    highs = [b[2] for b in raw_bars]
+    lows = [b[3] for b in raw_bars]
     closes = [b[4] for b in raw_bars]
     vols = [b[5] for b in raw_bars]
     close = closes[-1]
@@ -267,17 +264,22 @@ def compute_stock_metrics_from_raw(
     ret_20d_pct = (closes[-1] / closes[-21] - 1.0) * 100.0 if len(closes) >= 21 and closes[-21] > 0 else 0.0
     ret_60d_pct = (closes[-1] / closes[-61] - 1.0) * 100.0 if len(closes) >= 61 and closes[-61] > 0 else ret_20d_pct
 
-    ema9_s = _ema_series(closes, 9)
-    sma20_s = _sma_series(closes, 20)
-    ema45_s = _ema_series(closes, 45)
-    sma200_s = _sma_series(closes, 200)
+    ema9_s = ema(closes, 9)
+    sma20_s = sma(closes, 20)
+    ema45_s = ema(closes, 45)
+    ema50_s = ema(closes, 50)
+    sma100_s = sma(closes, 100)
+    sma200_s = sma(closes, 200)
 
-    ema9 = ema9_s[-1]
-    sma20 = sma20_s[-1] or close
-    sma20_prev5 = sma20_s[-6] or sma20
-    ema45 = ema45_s[-1]
-    ema45_prev5 = ema45_s[-6] if len(ema45_s) >= 6 else ema45
-    sma200 = sma200_s[-1] if sma200_s[-1] is not None else (sum(closes) / len(closes))
+    ema9 = float(ema9_s[-1]) if ema9_s[-1] is not None else close
+    sma20 = float(sma20_s[-1]) if sma20_s[-1] is not None else close
+    sma20_prev5 = float(sma20_s[-6]) if len(sma20_s) >= 6 and sma20_s[-6] is not None else sma20
+    ema45 = float(ema45_s[-1]) if ema45_s[-1] is not None else close
+    ema45_prev5 = float(ema45_s[-6]) if len(ema45_s) >= 6 and ema45_s[-6] is not None else ema45
+    ema50_last = float(ema50_s[-1]) if ema50_s[-1] is not None else ema45
+    sma100_last = float(sma100_s[-1]) if sma100_s[-1] is not None else None
+    sma200 = float(sma200_s[-1]) if sma200_s[-1] is not None else (sum(closes) / len(closes))
+    sma200_prev20 = float(sma200_s[-21]) if len(sma200_s) >= 21 and sma200_s[-21] is not None else sma200
 
     sma20_slope_5d_pct = (sma20 / sma20_prev5 - 1.0) * 100.0 if sma20_prev5 > 0 else 0.0
     ema45_slope_5d_pct = (ema45 / ema45_prev5 - 1.0) * 100.0 if ema45_prev5 > 0 else 0.0
@@ -321,6 +323,57 @@ def compute_stock_metrics_from_raw(
         last_val = vals_all[-1] if vals_all[-1] >= med_20_val * 0.25 else vals_all[-2]
         if min_recent_val <= max_recent_val * 0.55 and last_val >= min_recent_val * 1.15 and is_turnup:
             vol_dry_turnup = True
+
+    # Momentum Masters (Minervini / Ryan / Zanger / Ritchie II) Daily & Weekly VCP Box Breakouts
+    d_bo = detect_daily_vcp_breakout_ohlcv(
+        opens=opens,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        vals=vals_all,
+        ema9_last=ema9,
+        sma20_last=sma20,
+        sma20_prev5=sma20_prev5,
+        ema50_last=ema50_last,
+        sma200_last=sma200,
+        sma200_prev20=sma200_prev20,
+    )
+    w_bo = detect_weekly_base_breakout_ohlcv(
+        opens=opens,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        vals=vals_all,
+        ema45_last=ema45,
+        ema45_prev5=ema45_prev5,
+        sma100_last=sma100_last,
+        sma200_last=sma200,
+    )
+    is_daily_breakout = d_bo is not None
+    is_weekly_breakout = w_bo is not None
+    breakout_label = ""
+    breakout_pivot = 0.0
+    breakout_stop = 0.0
+    breakout_vol_ratio = 0.0
+    breakout_base_desc = ""
+    if d_bo is not None and w_bo is not None:
+        breakout_label = "일봉·주봉 동시돌파"
+        breakout_pivot = float(d_bo["pivot_price"])
+        breakout_stop = float(d_bo["stop_price"])
+        breakout_vol_ratio = max(float(d_bo["breakout_vol_ratio"]), float(w_bo["breakout_vol_ratio"]))
+        breakout_base_desc = f"{d_bo['base_bars']}일·{d_bo['base_range_pct']:.1f}%"
+    elif d_bo is not None:
+        breakout_label = "일봉 VCP돌파"
+        breakout_pivot = float(d_bo["pivot_price"])
+        breakout_stop = float(d_bo["stop_price"])
+        breakout_vol_ratio = float(d_bo["breakout_vol_ratio"])
+        breakout_base_desc = f"{d_bo['base_bars']}일·{d_bo['base_range_pct']:.1f}%"
+    elif w_bo is not None:
+        breakout_label = "주봉 박스돌파"
+        breakout_pivot = float(w_bo["pivot_price"])
+        breakout_stop = float(w_bo["stop_price"])
+        breakout_vol_ratio = float(w_bo["breakout_vol_ratio"])
+        breakout_base_desc = f"{w_bo['base_weeks']}주·{w_bo['base_range_pct']:.1f}%"
 
     valid_trends = [
         r for r in trend_rows
@@ -400,6 +453,13 @@ def compute_stock_metrics_from_raw(
         is_early_knee=is_early_knee,
         has_distribution_day=has_distribution_day,
         vol_dry_turnup=vol_dry_turnup,
+        is_daily_breakout=is_daily_breakout,
+        is_weekly_breakout=is_weekly_breakout,
+        breakout_label=breakout_label,
+        breakout_pivot=breakout_pivot,
+        breakout_stop=breakout_stop,
+        breakout_vol_ratio=breakout_vol_ratio,
+        breakout_base_desc=breakout_base_desc,
         for_5d_krw=for_5d_krw,
         inst_5d_krw=inst_5d_krw,
         net_5d_krw=net_5d_krw,
@@ -416,6 +476,7 @@ def compute_stock_metrics_from_raw(
         foreign_hold_diff_5d=foreign_hold_diff_5d,
         flow_badge=flow_badge,
     )
+
 
 
 def parse_integration_payload(payload: dict) -> dict[str, float | None]:
@@ -653,6 +714,35 @@ def select_sector_picks(
     return selected
 
 
+def select_breakout_picks(
+    stocks: list[StockBriefingMetrics],
+    max_picks: int = 4,
+) -> list[StockBriefingMetrics]:
+    """Select top Daily VCP & Weekly Base Breakout stocks (Minervini/Ryan/Zanger/Ritchie II)."""
+    if not stocks or max_picks <= 0:
+        return []
+    candidates = [
+        s for s in stocks
+        if (s.is_daily_breakout or s.is_weekly_breakout)
+        and not s.has_distribution_day
+        and s.rs_rating >= 45
+    ]
+    if not candidates:
+        return []
+
+    candidates.sort(
+        key=lambda x: (
+            (18.0 if (x.is_daily_breakout and x.is_weekly_breakout) else (10.0 if x.is_daily_breakout else 6.0))
+            + min(25.0, x.breakout_vol_ratio * 8.0)
+            + x.rs_rating * 0.30
+            + x.flow_score * 0.40
+            + x.value_score * 0.25
+        ),
+        reverse=True,
+    )
+    return candidates[:max_picks]
+
+
 def build_morning_briefing_from_metrics(
     stocks: list[StockBriefingMetrics],
     integration_fetcher=None,
@@ -673,6 +763,7 @@ def build_morning_briefing_from_metrics(
             leading_sectors=[],
             lagging_sectors=[],
             selected_picks=[],
+            breakout_picks=[],
         )
 
     # Compute David Ryan / O'Neil weighted Relative Strength percentile (1..99) across universe
@@ -809,19 +900,29 @@ def build_morning_briefing_from_metrics(
     leading = sector_summaries[:top_sectors_count]
     lagging = list(reversed(sector_summaries[-2:])) if len(sector_summaries) > top_sectors_count else []
 
+    fin_cache: dict[str, dict[str, float | None]] = {}
+
+    def _get_fin(code: str) -> dict[str, float | None]:
+        if code not in fin_cache:
+            fin_cache[code] = (integration_fetcher(code) or {}) if integration_fetcher else {}
+        return fin_cache[code]
+
     enriched_leading: list[SectorBriefingSummary] = []
     all_selected_picks: list[StockBriefingMetrics] = []
 
     for sec_summary in leading:
         sec_stocks = by_sector.get(sec_summary.sector, [])
-        enriched_stocks: list[StockBriefingMetrics] = []
-        for st in sec_stocks:
-            fin_data = integration_fetcher(st.symbol.code) if integration_fetcher else {}
-            enriched_stocks.append(enrich_and_score_stock(st, fin_data or {}))
-
+        enriched_stocks = [enrich_and_score_stock(st, _get_fin(st.symbol.code)) for st in sec_stocks]
         picks = select_sector_picks(enriched_stocks, picks_per_sector=picks_per_sector)
         enriched_leading.append(replace(sec_summary, top_picks=picks))
         all_selected_picks.extend(picks)
+
+    raw_breakouts = [
+        st for st in stocks
+        if (st.is_daily_breakout or st.is_weekly_breakout) and not st.has_distribution_day
+    ]
+    enriched_breakouts = [enrich_and_score_stock(st, _get_fin(st.symbol.code)) for st in raw_breakouts]
+    breakout_picks = select_breakout_picks(enriched_breakouts, max_picks=4)
 
     return MorningBriefingReport(
         as_of_date=basis_date,
@@ -835,6 +936,7 @@ def build_morning_briefing_from_metrics(
         leading_sectors=enriched_leading,
         lagging_sectors=lagging,
         selected_picks=all_selected_picks,
+        breakout_picks=breakout_picks,
     )
 
 
@@ -943,9 +1045,27 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
             )
             blocks.append("\n".join(card_lines))
 
+    if report.breakout_picks:
+        blocks.append("🚀 <b>[일봉·주봉 박스 돌파 포착]</b>\n<code>(미너비니VCP·라이언RS·거래량폭발)</code>")
+        for bp in report.breakout_picks:
+            url = html.escape(stock_url(bp.symbol), quote=True)
+            name_esc = html.escape(bp.symbol.name)
+            code_esc = html.escape(bp.symbol.code)
+            b_label = html.escape(bp.breakout_label)
+            b_base = html.escape(bp.breakout_base_desc)
+            bo_lines = [
+                f"⚡ <a href=\"{url}\"><b>{name_esc} ({code_esc})</b></a>",
+                f"• 구분 <code>{b_label} ({b_base})</code>",
+                f"• 현재 <code>{bp.close:,.0f}원</code> (피벗 <code>{bp.breakout_pivot:,.0f}원</code>)",
+                f"• 화력 <code>거래대금 {bp.breakout_vol_ratio:.2f}x · RS {bp.rs_rating}</code>",
+                f"• 수급 <code>{_fmt_flow_detail(bp)}</code>",
+                f"• 손절 <code>{bp.breakout_stop:,.0f}원 (분배봉0건)</code>",
+            ]
+            blocks.append("\n".join(bo_lines))
+
     footer_block = "\n".join([
         "🧭 <b>트레이딩 가이드 (3년 검증)</b>",
-        "• 진입 <code>20MA 지지·거래량턴업(분배제외)</code>",
+        "• 진입 <code>20MA턴업 및 VCP피벗 돌파</code>",
         "• 반익 <code>+4.0% 도달시 50% 수익확정</code>",
         "• 홀딩 <code>잔량 본절(+0.5%)후 주봉9EMA</code>",
         "※ 정보제공 목적 추천이며 자동매매 없음",
@@ -961,8 +1081,8 @@ class NaverMorningDataFetcher:
         self.headers = {"User-Agent": user_agent}
 
     def fetch_raw_bars_and_trend(self, symbol: Symbol) -> StockBriefingMetrics | None:
-        code = symbol.code
-        url_chart = f"https://fchart.stock.naver.com/sise.nhn?symbol={code}&timeframe=day&count=220&requestType=0"
+        safe_code = quote(symbol.code, safe="")
+        url_chart = f"https://fchart.stock.naver.com/sise.nhn?symbol={safe_code}&timeframe=day&count=220&requestType=0"
         req_chart = urllib.request.Request(url_chart, headers=self.headers)
         with urllib.request.urlopen(req_chart, timeout=self.timeout) as resp:
             xml_text = resp.read().decode("euc-kr", errors="ignore")
@@ -981,7 +1101,7 @@ class NaverMorningDataFetcher:
                 float(parts[5]),
             ))
 
-        url_trend = f"https://m.stock.naver.com/api/stock/{code}/trend?pageSize=20"
+        url_trend = f"https://m.stock.naver.com/api/stock/{safe_code}/trend?pageSize=20"
         req_trend = urllib.request.Request(url_trend, headers=self.headers)
         with urllib.request.urlopen(req_trend, timeout=self.timeout) as resp:
             trend_rows = json.loads(resp.read().decode("utf-8", errors="ignore"))
@@ -991,7 +1111,8 @@ class NaverMorningDataFetcher:
         return compute_stock_metrics_from_raw(symbol, raw_bars, trend_rows)
 
     def fetch_integration(self, code: str) -> dict[str, float | None]:
-        url = f"https://m.stock.naver.com/api/stock/{code}/integration"
+        safe_code = quote(code, safe="")
+        url = f"https://m.stock.naver.com/api/stock/{safe_code}/integration"
         req = urllib.request.Request(url, headers=self.headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -999,6 +1120,7 @@ class NaverMorningDataFetcher:
             return parse_integration_payload(payload)
         except Exception:
             return {}
+
 
 
 def generate_live_morning_briefing(

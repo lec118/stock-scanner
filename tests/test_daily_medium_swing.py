@@ -315,6 +315,60 @@ class DailyMediumSwingTests(unittest.TestCase):
             sym, bars, {"enabled": True, "min_signal_change_pct": 0.08, "max_signal_change_pct": 0.02}, session_dt,
         ))
 
+    def test_vcp_breakout_detected_and_rendered(self):
+        start = datetime(2026, 3, 1, tzinfo=KST)
+        bars: list[Bar] = []
+        # 80 bars trending upward smoothly
+        for i in range(80):
+            c = 20_000.0 + i * 60.0
+            bars.append(Bar(
+                "012450", "1d", start + timedelta(days=i),
+                c - 20, c + 50, c - 50, c, 100_000,
+                estimated_traded_value=c * 100_000, is_complete=True,
+            ))
+        # 8-bar VCP tight base (left 4 bars ~4.5% range, right 4 bars ~2.2% range with dried volume)
+        vcp_specs = [
+            (24_800.0, 25_000.0, 24_000.0, 24_600.0, 110_000),
+            (24_600.0, 24_950.0, 24_100.0, 24_700.0, 105_000),
+            (24_700.0, 25_000.0, 24_200.0, 24_650.0, 100_000),
+            (24_650.0, 24_900.0, 24_300.0, 24_750.0, 95_000),
+            # Right half: tighter range + volume dry-up
+            (24_750.0, 24_950.0, 24_500.0, 24_800.0, 75_000),
+            (24_800.0, 24_980.0, 24_600.0, 24_850.0, 68_000),
+            (24_850.0, 24_980.0, 24_680.0, 24_900.0, 62_000),
+            (24_900.0, 25_000.0, 24_750.0, 24_920.0, 60_000),
+        ]
+        for offset, (o, h, l, c, vol) in enumerate(vcp_specs):
+            bars.append(Bar(
+                "012450", "1d", start + timedelta(days=80 + offset),
+                o, h, l, c, vol,
+                estimated_traded_value=c * vol, is_complete=True,
+            ))
+        # Breakout bar clearing 25,000 pivot to 25,550 (+2.53%) on 165,000 volume
+        bars.append(Bar(
+            "012450", "1d", start + timedelta(days=88),
+            24_980.0, 25_650.0, 24_950.0, 25_550.0, 165_000,
+            estimated_traded_value=25_550.0 * 165_000, is_complete=True,
+        ))
+        res = daily_medium_swing.evaluate(
+            Symbol("012450", "한화에어로스페이스", "KOSPI"),
+            bars,
+            {
+                "enabled": True,
+                "enable_vcp_breakout": True,
+                "enable_dried_turnup": False,
+                "enable_higher_low_w": False,
+            },
+            session_date=bars[-1].timestamp.date() + timedelta(days=1),
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual("VCP_BREAKOUT", res.evidence["pattern_type"])
+        self.assertEqual(25_000.0, res.evidence["pivot_price"])
+        msg = render_telegram(res)
+        self.assertIn("VCP 박스돌파", msg)
+        self.assertIn("25,000", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
+

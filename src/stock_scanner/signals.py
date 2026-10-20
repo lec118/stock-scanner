@@ -156,6 +156,10 @@ def render_telegram(result: Evaluation) -> str:
             f"• 확정 일봉: <code>{html.escape(str(evidence.get('daily_basis_date', '-')))}</code> · 종가: <code>{_number(evidence.get('daily_close'), price_digits, curr_prefix)}</code> (<code>+{_number(evidence.get('signal_change_pct'))}%</code>)",
             f"• 이평선 정배열: <code>{ma_stack_str}</code>",
         ])
+        if evidence.get("pivot_price"):
+            lines.append(
+                f"• VCP 박스돌파: <code>{int(evidence.get('base_bars', 0))}일 수축(진폭 {_number(evidence.get('base_range_pct'), 1)}%)</code> → 피벗 <code>{_number(evidence.get('pivot_price'), price_digits, curr_prefix)}</code> 돌파 (<code>{_number(evidence.get('breakout_vol_ratio'), 2)}x</code>)"
+            )
         if evidence.get("ignition_date"):
             lines.append(
                 f"• 수급건조 눌림: <code>기준봉({html.escape(str(evidence.get('ignition_date')))}, +{_number(evidence.get('ignition_change_pct'))}%, {_number(evidence.get('ignition_value_ratio'))}x)</code> → <code>{int(evidence.get('pullback_bars', 0))}일</code> 수축(<code>{_number(float(evidence.get('vol_dry_ratio', 0)) * 100, 1)}%</code>)"

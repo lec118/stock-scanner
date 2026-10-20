@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import math
-from statistics import fmean
+from statistics import fmean, median
 from typing import Any, Sequence
 
+from stock_scanner.indicators import ema, sma
 from stock_scanner.models import Bar
 
 
@@ -102,7 +103,6 @@ def check_175m_ma_alignment(closes: Sequence[float]) -> bool:
     """
     if len(closes) < 23:
         return False
-    from stock_scanner.indicators import ema, sma
     e4 = ema(closes, 4)
     s9 = sma(closes, 9)
     e23 = ema(closes, 23)
@@ -111,4 +111,250 @@ def check_175m_ma_alignment(closes: Sequence[float]) -> bool:
     if None in (e4[-1], s9[-1], e23[-1], s90[-1]):
         return False
     return bool(float(e4[-1]) > float(s9[-1]) > float(e23[-1]) > float(s90[-1]))
+
+
+def has_ohlcv_distribution(
+    opens: Sequence[float],
+    closes: Sequence[float],
+    vals: Sequence[float],
+    start_idx: int,
+    end_idx: int,
+    median_20d_val: float,
+) -> bool:
+    """David Ryan / Momentum Masters: Reject base/pullback if heavy bearish distribution bars occurred."""
+    if median_20d_val <= 0 or start_idx >= end_idx:
+        return False
+    moderate_dist_count = 0
+    for k in range(start_idx, end_idx):
+        o_k = opens[k]
+        c_k = closes[k]
+        prev_c = closes[k - 1] if k >= 1 else o_k
+        if prev_c <= 0 or c_k >= o_k:
+            continue
+        chg_pct = (c_k - prev_c) / prev_c
+        vol_ratio = vals[k] / median_20d_val
+        if (chg_pct <= -0.030 and vol_ratio >= 1.35) or (chg_pct <= -0.040 and vol_ratio >= 1.20):
+            return True
+        if chg_pct <= -0.015 and vol_ratio >= 1.15:
+            moderate_dist_count += 1
+    return moderate_dist_count >= 2
+
+
+def has_pullback_distribution(
+    rows: Sequence[Bar],
+    act_values: Sequence[float],
+    start_idx: int,
+    end_idx: int,
+    median_20d_val: float,
+) -> bool:
+    """Reject pullback on Bar sequences if heavy bearish distribution occurred."""
+    return has_ohlcv_distribution(
+        [r.open for r in rows],
+        [r.close for r in rows],
+        act_values,
+        start_idx,
+        end_idx,
+        median_20d_val,
+    )
+
+
+def detect_daily_vcp_breakout_ohlcv(
+    opens: Sequence[float],
+    highs: Sequence[float],
+    lows: Sequence[float],
+    closes: Sequence[float],
+    vals: Sequence[float],
+    ema9_last: float | None,
+    sma20_last: float | None,
+    sma20_prev5: float | None,
+    ema50_last: float | None,
+    sma200_last: float | None = None,
+    sma200_prev20: float | None = None,
+    *,
+    max_base_range_pct: float = 0.14,
+    max_pivot_chase_pct: float = 0.045,
+    max_right_dry_ratio: float = 0.80,
+    min_breakout_vol_ratio: float = 1.35,
+    min_prev_vol_expansion: float = 1.25,
+    reject_distribution: bool = True,
+) -> dict[str, Any] | None:
+    """Momentum Masters (Minervini / Ryan / Zanger / Ritchie II) Daily VCP Box Breakout."""
+    n = len(closes)
+    if n < 30 or None in (ema9_last, sma20_last, sma20_prev5, ema50_last):
+        return None
+
+    c = float(closes[-1])
+    o = float(opens[-1])
+    h = float(highs[-1])
+    l = float(lows[-1])
+    prev_c = float(closes[-2])
+    e9 = float(ema9_last)
+    s20 = float(sma20_last)
+    s20_p5 = float(sma20_prev5)
+    e50 = float(ema50_last)
+
+    # Minervini Stage 2 'Party' rule: price > EMA9, price > SMA20 >= EMA50, rising SMA20
+    if not (c > e9 and c > s20 >= e50 * 0.995 and s20 >= s20_p5 * 0.998):
+        return None
+
+    if sma200_last is not None and sma200_last > 0:
+        s200 = float(sma200_last)
+        if c <= s200:
+            return None
+        if sma200_prev20 is not None and sma200_prev20 > 0 and s200 < float(sma200_prev20) * 0.995:
+            return None
+        dist200 = (c / s200 - 1.0) * 100.0
+        if not (-5.0 <= dist200 <= 36.0):
+            return None
+
+    width = h - l
+    if width <= 0 or c <= o or prev_c <= 0:
+        return None
+    body_share = (c - o) / width
+    close_loc = (c - l) / width
+    upper_wick = (h - c) / width
+    chg = (c - prev_c) / prev_c
+    if not (body_share >= 0.40 and close_loc >= 0.62 and upper_wick <= 0.30 and 0.010 <= chg <= 0.080):
+        return None
+
+    idx = n - 1
+    for base_len in (8, 12, 16, 20):
+        start_i = idx - base_len
+        if start_i < 20:
+            continue
+        base_high = max(highs[start_i:idx])
+        base_low = min(lows[start_i:idx])
+        if base_low <= 0:
+            continue
+        base_range = (base_high - base_low) / base_low
+        if base_range > max_base_range_pct:
+            continue
+
+        # Volatility Contraction (VCP): right half amplitude must be tighter than left half
+        mid_i = start_i + base_len // 2
+        left_range = (max(highs[start_i:mid_i]) - min(lows[start_i:mid_i])) / base_low
+        right_range = (max(highs[mid_i:idx]) - min(lows[mid_i:idx])) / base_low
+        if right_range > left_range * 1.15:
+            continue
+
+        # Pivot breakout without excessive chasing
+        if not (base_high < c <= base_high * (1.0 + max_pivot_chase_pct)):
+            continue
+
+        base_vals = vals[start_i:idx]
+        med_base_val = median(base_vals)
+        if med_base_val <= 0:
+            continue
+
+        min_r_ratio = min(vals[mid_i:idx]) / med_base_val
+        if min_r_ratio > max_right_dry_ratio:
+            continue
+
+        brk_vol_ratio = vals[idx] / med_base_val
+        prev_exp_ratio = vals[idx] / vals[idx - 1] if vals[idx - 1] > 0 else 1.0
+        if brk_vol_ratio < min_breakout_vol_ratio or prev_exp_ratio < min_prev_vol_expansion:
+            continue
+
+        if reject_distribution and has_ohlcv_distribution(opens, closes, vals, mid_i, idx, med_base_val):
+            continue
+
+        right_low = min(lows[mid_i:idx])
+        stop = min(l, right_low) * 0.992
+        if (c - stop) / c > 0.065 or stop >= c:
+            stop = c * 0.945
+
+        return {
+            "pattern_type": "VCP_BREAKOUT",
+            "pattern_label": "VCP 박스권 돌파",
+            "base_bars": base_len,
+            "pivot_price": round(base_high, 2),
+            "base_low": round(base_low, 2),
+            "base_range_pct": round(base_range * 100, 2),
+            "right_low": round(right_low, 2),
+            "vol_dry_ratio": round(min_r_ratio, 3),
+            "breakout_vol_ratio": round(brk_vol_ratio, 2),
+            "structural_low": min(l, right_low),
+            "stop_price": round(stop, 2),
+        }
+
+    return None
+
+
+def detect_weekly_base_breakout_ohlcv(
+    opens: Sequence[float],
+    highs: Sequence[float],
+    lows: Sequence[float],
+    closes: Sequence[float],
+    vals: Sequence[float],
+    ema45_last: float | None,
+    ema45_prev5: float | None,
+    sma100_last: float | None,
+    sma200_last: float | None,
+    *,
+    max_base_range_pct: float = 0.18,
+    max_pivot_chase_pct: float = 0.05,
+    min_breakout_vol_ratio: float = 1.40,
+) -> dict[str, Any] | None:
+    """Weekly Base Compression Breakout (4~8 weeks = 20~40 trading days) from daily bars."""
+    n = len(closes)
+    if n < 60 or None in (ema45_last, ema45_prev5, sma200_last):
+        return None
+
+    c = float(closes[-1])
+    e45 = float(ema45_last)
+    e45_p5 = float(ema45_prev5)
+    s200 = float(sma200_last)
+    if sma100_last is not None and sma100_last > 0 and e45 < float(sma100_last) * 0.98:
+        return None
+    if not (c > e45 and c > s200 and e45 >= e45_p5 * 1.0005):
+        return None
+
+    idx = n - 1
+    week_val = sum(vals[idx - 4 : idx + 1])
+    week_open = opens[idx - 4]
+    week_high = max(highs[idx - 4 : idx + 1])
+    week_low = min(lows[idx - 4 : idx + 1])
+    if c <= week_open or (week_high - week_low) <= 0 or (c - week_low) / (week_high - week_low) < 0.60:
+        return None
+
+    for weeks in (4, 6, 8):
+        b_days = weeks * 5
+        start_i = idx - 4 - b_days
+        if start_i < 20:
+            continue
+        base_high = max(highs[start_i : idx - 4])
+        base_low = min(lows[start_i : idx - 4])
+        if base_low <= 0:
+            continue
+        base_range = (base_high - base_low) / base_low
+        if base_range > max_base_range_pct:
+            continue
+        if not (base_high < c <= base_high * (1.0 + max_pivot_chase_pct)):
+            continue
+        prior_week_vals = [
+            sum(vals[start_i + w * 5 : start_i + (w + 1) * 5]) for w in range(weeks)
+        ]
+        med_w_val = median(prior_week_vals)
+        if med_w_val <= 0:
+            continue
+        w_vol_ratio = week_val / med_w_val
+        if w_vol_ratio < min_breakout_vol_ratio:
+            continue
+
+        stop = max(base_low, week_low * 0.99)
+        if (c - stop) / c > 0.08 or stop >= c:
+            stop = c * 0.94
+
+        return {
+            "breakout_timeframe": "WEEKLY",
+            "base_weeks": weeks,
+            "pivot_price": round(base_high, 2),
+            "base_low": round(base_low, 2),
+            "base_range_pct": round(base_range * 100, 1),
+            "breakout_vol_ratio": round(w_vol_ratio, 2),
+            "stop_price": round(stop, 2),
+        }
+
+    return None
+
 
