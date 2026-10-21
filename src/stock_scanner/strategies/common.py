@@ -509,10 +509,21 @@ def detect_pre_surge_vdu_ohlcv(
         if not (is_spring_pinch_track and best_mult >= 3.0 and vdu_vs_spike <= 0.16 and (last_vol / med_vol_40) <= 0.85):
             return None
 
-    # 4. Tight Bar, NR7, Imminent 9EMA Turn-Up, Pivot & Overhead Ceiling
+    # 4. Tight Bar, NR7, Chronic Upper-Wick Rejection Filter, Imminent 9EMA Turn-Up, Pivot & Ceiling
     chg_1d_pct = (c / float(closes[-2]) - 1.0) * 100.0 if closes[-2] > 0 else 0.0
     max_allowed_chg = 5.2 if (last_vol / med_vol_40) <= 0.85 else 4.0
     if not (-4.0 <= chg_1d_pct <= max_allowed_chg):
+        return None
+
+    # Reject chronic upper-wick day-trading churn (e.g. 003350 with 3+ bars of >=35% upper wick in last 5 days)
+    wick_cnt_5d = 0
+    for j in range(max(0, n - 5), n):
+        rng_j = float(highs[j] - lows[j])
+        if rng_j > 0:
+            uw_j = (float(highs[j]) - max(float(opens[j]), float(closes[j]))) / rng_j
+            if uw_j >= 0.35:
+                wick_cnt_5d += 1
+    if wick_cnt_5d >= 3:
         return None
 
     ranges_10 = [float(highs[j] - lows[j]) for j in range(max(0, n - 10), n)]

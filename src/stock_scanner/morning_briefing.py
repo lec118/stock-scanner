@@ -902,30 +902,38 @@ def select_vdu_picks(
 
     lead_secs = leading_sector_names or set()
 
-    # Qualify verified Institutional (>=3억), Dual Foreign+Inst, or High-Intensity Continuous VDU Accumulation (Flitto D-1 style)
+    # Qualify synchronized Dual Accumulation, consistent >=4d Institutional Accumulation, or High-Intensity VDU Accumulation.
+    # Strictly reject hot-potato churn (e.g. 003350 where foreigners dump 4/5 days with 0 dual-buy days).
     strict_pool = [
         s for s in stocks
         if s.is_vdu_setup
         and not s.has_distribution_day
         and (
-            s.inst_5d_krw >= 3e8
-            or (s.for_5d_krw >= 10e8 and s.inst_5d_krw >= 1e8)
-            or (
-                s.net_5d_krw >= 1.5e8
-                and s.net_5d_intensity_pct >= 8.0
-                and (s.dual_buy_days_5d >= 3 or (s.for_buy_days_5d >= 4 and s.inst_buy_days_5d >= 3))
+            (
+                s.for_5d_krw > 0
+                and s.inst_5d_krw > 0
+                and (
+                    s.inst_5d_krw >= 3e8
+                    or s.for_5d_krw >= 8e8
+                    or (
+                        s.net_5d_krw >= 1.5e8
+                        and s.net_5d_intensity_pct >= 8.0
+                        and (s.dual_buy_days_5d >= 3 or (s.for_buy_days_5d >= 4 and s.inst_buy_days_5d >= 3))
+                    )
+                )
             )
+            or (s.inst_5d_krw >= 10e8 and s.inst_buy_days_5d >= 4 and s.net_5d_krw >= 5e8)
+            or (s.inst_5d_krw >= 5e8 and s.inst_buy_days_5d >= 3 and s.dual_buy_days_5d >= 1 and s.net_5d_krw >= 3e8)
         )
     ]
-    if len(strict_pool) < 2:
-        fallback_pool = [
+    if not strict_pool:
+        strict_pool = [
             s for s in stocks
             if s.is_vdu_setup
             and not s.has_distribution_day
-            and s not in strict_pool
-            and (s.net_5d_krw > 0 or s.inst_5d_krw > 0 or s.for_5d_krw > 0)
+            and s.net_5d_krw > 0
+            and (s.dual_buy_days_5d >= 1 or s.inst_buy_days_5d >= 3 or s.for_buy_days_5d >= 3)
         ]
-        strict_pool.extend(fallback_pool)
 
     if not strict_pool:
         return []
