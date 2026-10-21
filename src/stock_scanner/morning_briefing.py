@@ -19,6 +19,7 @@ from stock_scanner.strategies.common import (
     detect_weekly_base_breakout_ohlcv,
     evaluate_intraday_30m_60m_vdu,
     has_ohlcv_distribution,
+    round_krx_tick,
 )
 from stock_scanner.universe import get_stock_sector
 
@@ -59,7 +60,7 @@ class StockBriefingMetrics:
     dist_sma200_pct: float
     is_turnup: bool
     is_early_knee: bool
-    # Smart-money flows (completed 5d / 20d)
+    # Smart-money flows (completed 5d / 10d / 20d)
     for_5d_krw: float
     inst_5d_krw: float
     net_5d_krw: float
@@ -75,6 +76,9 @@ class StockBriefingMetrics:
     foreign_hold_ratio: float
     foreign_hold_diff_5d: float
     flow_badge: str
+    net_10d_krw: float = 0.0
+    net_buy_days_5d: int = 0
+    net_buy_days_10d: int = 0
     # Financial & consensus metrics (populated via /integration)
     per: float | None = None
     cns_per: float | None = None
@@ -113,6 +117,9 @@ class StockBriefingMetrics:
     vdu_trigger_pivot: float = 0.0
     vdu_ceiling_price: float = 0.0
     vdu_stop_price: float = 0.0
+    vdu_risk_pct: float = 0.0
+    vdu_upside_pct: float = 0.0
+    vdu_rr_ratio: float = 0.0
     vdu_intraday_badge: str = ""
     vdu_intraday_score: float = 0.0
     is_undervalued: bool = False
@@ -475,9 +482,12 @@ def compute_stock_metrics_from_raw(
     vdu_has_pocket_pivot = bool(vdu_det["has_pocket_pivot"]) if vdu_det else False
     vdu_has_nr7 = bool(vdu_det["has_nr7"]) if vdu_det else False
     vdu_is_imminent = bool(vdu_det.get("is_imminent_turnup", False)) if vdu_det else False
-    vdu_trigger_pivot = float(vdu_det.get("trigger_pivot_price", highs[-1])) if vdu_det else round(highs[-1], 0)
-    vdu_ceiling_price = float(vdu_det.get("overhead_ceiling_price", close * 1.06)) if vdu_det else round(close * 1.06, 0)
-    vdu_stop_price = float(vdu_det["stop_price"]) if vdu_det else round(sma20 * 0.965, 0)
+    vdu_trigger_pivot = float(vdu_det.get("trigger_pivot_price", round_krx_tick(close * 1.01, "up"))) if vdu_det else round_krx_tick(close * 1.01, "up")
+    vdu_ceiling_price = float(vdu_det.get("overhead_ceiling_price", round_krx_tick(close * 1.08, "nearest"))) if vdu_det else round_krx_tick(close * 1.08, "nearest")
+    vdu_stop_price = float(vdu_det["stop_price"]) if vdu_det else round_krx_tick(sma20 * 0.965, "down")
+    vdu_risk_pct = float(vdu_det.get("risk_pct", 4.0)) if vdu_det else 4.0
+    vdu_upside_pct = float(vdu_det.get("upside_to_ceiling_pct", 8.0)) if vdu_det else 8.0
+    vdu_rr_ratio = float(vdu_det.get("rr_ratio", 2.0)) if vdu_det else 2.0
 
     valid_trends = [
         r for r in trend_rows
@@ -486,11 +496,14 @@ def compute_stock_metrics_from_raw(
 
     for_5d_krw = 0.0
     inst_5d_krw = 0.0
+    net_10d_krw = 0.0
     for_20d_krw = 0.0
     inst_20d_krw = 0.0
     for_buy_days_5d = 0
     inst_buy_days_5d = 0
     dual_buy_days_5d = 0
+    net_buy_days_5d = 0
+    net_buy_days_10d = 0
     hold_ratios: list[float] = []
 
     for idx, row in enumerate(valid_trends[:20]):
@@ -501,6 +514,10 @@ def compute_stock_metrics_from_raw(
         o_krw = float(o_q * c_price)
         for_20d_krw += f_krw
         inst_20d_krw += o_krw
+        if idx < 10:
+            net_10d_krw += f_krw + o_krw
+            if (f_q + o_q) > 0:
+                net_buy_days_10d += 1
         if idx < 5:
             for_5d_krw += f_krw
             inst_5d_krw += o_krw
@@ -510,6 +527,8 @@ def compute_stock_metrics_from_raw(
                 inst_buy_days_5d += 1
             if f_q > 0 and o_q > 0:
                 dual_buy_days_5d += 1
+            if (f_q + o_q) > 0:
+                net_buy_days_5d += 1
         hr = _parse_float(row.get("foreignerHoldRatio"))
         if hr is not None:
             hold_ratios.append(hr)
@@ -579,9 +598,13 @@ def compute_stock_metrics_from_raw(
         vdu_trigger_pivot=vdu_trigger_pivot,
         vdu_ceiling_price=vdu_ceiling_price,
         vdu_stop_price=vdu_stop_price,
+        vdu_risk_pct=vdu_risk_pct,
+        vdu_upside_pct=vdu_upside_pct,
+        vdu_rr_ratio=vdu_rr_ratio,
         for_5d_krw=for_5d_krw,
         inst_5d_krw=inst_5d_krw,
         net_5d_krw=net_5d_krw,
+        net_10d_krw=net_10d_krw,
         for_20d_krw=for_20d_krw,
         inst_20d_krw=inst_20d_krw,
         net_20d_krw=net_20d_krw,
@@ -591,6 +614,8 @@ def compute_stock_metrics_from_raw(
         for_buy_days_5d=for_buy_days_5d,
         inst_buy_days_5d=inst_buy_days_5d,
         dual_buy_days_5d=dual_buy_days_5d,
+        net_buy_days_5d=net_buy_days_5d,
+        net_buy_days_10d=net_buy_days_10d,
         foreign_hold_ratio=foreign_hold_ratio,
         foreign_hold_diff_5d=foreign_hold_diff_5d,
         flow_badge=flow_badge,
@@ -896,18 +921,34 @@ def select_vdu_picks(
     max_picks: int = 6,
     leading_sector_names: set[str] | None = None,
 ) -> list[StockBriefingMetrics]:
-    """Select top '폭풍전야' (Pre-Accumulation Spike + VDU + MA Compression + Smart-Money) stocks."""
+    """Select top '폭풍전야' (Pre-Accumulation Spike + VDU + MA Compression + Multi-Horizon Smart-Money) stocks."""
     if not stocks or max_picks <= 0:
         return []
 
     lead_secs = leading_sector_names or set()
 
-    # Qualify synchronized Dual Accumulation, consistent >=4d Institutional Accumulation, or High-Intensity VDU Accumulation.
-    # Strictly reject hot-potato churn (e.g. 003350 where foreigners dump 4/5 days with 0 dual-buy days).
+    # Unified Multi-Horizon Smart-Money Gate (5d + 10d + 20d):
+    # - Requires positive 5d combined net buying (>= 1.5억), non-negative intraday structure (vdu_intraday_score >= 0),
+    #   mandatory R/R >= 1.8 and upside >= 6.5%.
+    # - Requires consistent 5d net buying (net_buy_days_5d >= 3) OR strong 5d/10d/20d institutional/foreign trend.
     strict_pool = [
         s for s in stocks
         if s.is_vdu_setup
         and not s.has_distribution_day
+        and s.vdu_intraday_score >= 0.0
+        and s.vdu_rr_ratio >= 1.8
+        and s.vdu_upside_pct >= 6.5
+        and s.net_5d_krw >= 1.5e8
+        and (
+            s.net_buy_days_5d >= 3
+            or (
+                s.net_buy_days_10d >= 6
+                and max(s.for_buy_days_5d, s.inst_buy_days_5d) >= 3
+                and s.net_5d_krw >= 30e8
+                and s.net_10d_krw >= 50e8
+                and s.net_20d_krw >= 50e8
+            )
+        )
         and (
             (
                 s.for_5d_krw > 0
@@ -915,25 +956,25 @@ def select_vdu_picks(
                 and (
                     s.inst_5d_krw >= 3e8
                     or s.for_5d_krw >= 8e8
-                    or (
-                        s.net_5d_krw >= 1.5e8
-                        and s.net_5d_intensity_pct >= 8.0
-                        and (s.dual_buy_days_5d >= 3 or (s.for_buy_days_5d >= 4 and s.inst_buy_days_5d >= 3))
-                    )
+                    or (s.net_5d_intensity_pct >= 8.0 and s.net_buy_days_5d >= 4)
                 )
             )
-            or (s.inst_5d_krw >= 10e8 and s.inst_buy_days_5d >= 4 and s.net_5d_krw >= 5e8)
-            or (s.inst_5d_krw >= 5e8 and s.inst_buy_days_5d >= 3 and s.dual_buy_days_5d >= 1 and s.net_5d_krw >= 3e8)
+            or (
+                s.inst_5d_krw >= 5e8
+                and s.inst_buy_days_5d >= 3
+                and s.dual_buy_days_5d >= 1
+                and s.net_10d_krw > 0
+                and s.net_20d_krw > 0
+            )
+            or (
+                s.for_5d_krw >= 10e8
+                and s.for_buy_days_5d >= 3
+                and (s.dual_buy_days_5d >= 1 or s.net_buy_days_10d >= 6)
+                and s.net_10d_krw > 0
+                and s.net_20d_krw > 0
+            )
         )
     ]
-    if not strict_pool:
-        strict_pool = [
-            s for s in stocks
-            if s.is_vdu_setup
-            and not s.has_distribution_day
-            and s.net_5d_krw > 0
-            and (s.dual_buy_days_5d >= 1 or s.inst_buy_days_5d >= 3 or s.for_buy_days_5d >= 3)
-        ]
 
     if not strict_pool:
         return []
@@ -942,13 +983,14 @@ def select_vdu_picks(
         eff_vdu_pct = max(8.0, x.vdu_vs_spike_pct)
         dry_spike_score = max(0.0, 32.0 - eff_vdu_pct) * 1.05
         dry_med_score = max(0.0, 1.0 - x.vdu_vs_med_ratio) * 18.0
-        ma_tight_score = max(0.0, 11.0 - x.vdu_ma_spread_pct) * 2.4
+        ma_tight_score = max(0.0, 9.0 - x.vdu_ma_spread_pct) * 2.5
         stage2_bonus = 14.0 if x.dist_sma200_pct >= 0.0 else (-4.0 if x.dist_sma200_pct < -15.0 else 4.0)
         multi_spike_bonus = 12.0 if x.vdu_spike_count >= 2 else 0.0
         vol_ratio_bonus = min(12.0, max(0.0, (x.vdu_up_down_ratio - 1.15) * 12.0))
         imminent_bonus = 14.0 if x.vdu_is_imminent else 0.0
         sector_bonus = 10.0 if x.sector in lead_secs else 0.0
         pattern_bonus = (8.0 if x.vdu_has_pocket_pivot else 0.0) + (6.0 if x.vdu_has_nr7 else 0.0)
+        rr_bonus = min(14.0, max(0.0, (x.vdu_rr_ratio - 1.8) * 4.5))
         dual_bonus = (
             18.0 if (x.inst_5d_krw >= 5e8 and x.for_5d_krw >= 5e8)
             else (
@@ -956,7 +998,7 @@ def select_vdu_picks(
                 else (12.0 if x.inst_5d_krw >= 10e8 else (8.0 if x.inst_5d_krw >= 3e8 else 0.0))
             )
         )
-        buy_days_bonus = (x.dual_buy_days_5d * 3.0) + max(x.inst_buy_days_5d, x.for_buy_days_5d) * 3.2
+        buy_days_bonus = (x.net_buy_days_5d * 3.5) + (x.dual_buy_days_5d * 2.5)
         return (
             dry_spike_score
             + dry_med_score
@@ -967,6 +1009,7 @@ def select_vdu_picks(
             + imminent_bonus
             + sector_bonus
             + pattern_bonus
+            + rr_bonus
             + dual_bonus
             + buy_days_bonus
             + x.vdu_intraday_score
@@ -1178,10 +1221,23 @@ def build_morning_briefing_from_metrics(
                 intra = intraday_fetcher(est.symbol.code, basis_date) or {}
                 if intra:
                     micro_piv = float(intra.get("micro_pivot_price") or 0.0)
-                    new_piv = max(est.vdu_trigger_pivot, micro_piv) if micro_piv > 0 else est.vdu_trigger_pivot
+                    # Cap micro-pivot within +2.0% of close so intraday wicks never create a high chase trigger
+                    if micro_piv > 0:
+                        new_piv = round_krx_tick(
+                            min(max(est.vdu_trigger_pivot, micro_piv), est.close * 1.020),
+                            direction="up",
+                        )
+                    else:
+                        new_piv = est.vdu_trigger_pivot
+                    new_risk = (new_piv - est.vdu_stop_price) / new_piv * 100.0 if new_piv > 0 else est.vdu_risk_pct
+                    new_upside = (est.vdu_ceiling_price / new_piv - 1.0) * 100.0 if new_piv > 0 else est.vdu_upside_pct
+                    new_rr = round(new_upside / new_risk, 2) if new_risk > 0 else 0.0
                     est = replace(
                         est,
                         vdu_trigger_pivot=new_piv,
+                        vdu_risk_pct=round(new_risk, 1),
+                        vdu_upside_pct=round(new_upside, 1),
+                        vdu_rr_ratio=new_rr,
                         vdu_intraday_badge=str(intra.get("intraday_badge") or ""),
                         vdu_intraday_score=float(intra.get("intraday_score") or 0.0),
                     )
@@ -1255,13 +1311,13 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
         "💣 <b>[08:50 폭풍전야(VDU) 포착]</b>",
         f"기준일 <code>{html.escape(report.as_of_date)}</code> ({report.total_scanned}종목)",
         "📐 <b>7년 상한가·대시세 D-1 전조 필터</b>",
-        "• 조건 <code>35일 매집봉(2.2x↑)+수급비1.15↑</code>",
-        "• 압축 <code>거래량 30%↓ · 30m·1h 분봉검증</code>",
-        "• 수급 <code>외인·기관 매집 + 분배봉 0건</code>",
+        "• 조건 <code>25일 매집봉(2.2x↑)+수급비1.15↑</code>",
+        "• 압축 <code>거래량 28%↓ · 30m·1h 분봉검증</code>",
+        "• 타점 <code>호가정밀 돌파 · 손익비 1.8R↑</code>",
     ])
     blocks.append(header_block)
 
-    picks = report.vdu_picks if report.vdu_picks else report.selected_picks
+    picks = report.vdu_picks if report.vdu_picks else [p for p in report.selected_picks if p.is_vdu_setup]
     if picks:
         for idx, pick in enumerate(picks, 1):
             url = html.escape(stock_url(pick.symbol), quote=True)
@@ -1281,9 +1337,11 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
             vdu_pct = pick.vdu_vs_spike_pct if pick.vdu_vs_spike_pct > 0 else 25.0
             vdu_med = pick.vdu_vs_med_ratio if pick.vdu_vs_med_ratio > 0 else 0.65
             ma_sp = pick.vdu_ma_spread_pct if pick.vdu_ma_spread_pct > 0 else 5.0
-            pivot_p = pick.vdu_trigger_pivot if pick.vdu_trigger_pivot > 0 else round(pick.close * 1.01, 0)
-            ceil_p = pick.vdu_ceiling_price if pick.vdu_ceiling_price > 0 else round(pick.close * 1.06, 0)
-            stop_p = pick.vdu_stop_price if pick.vdu_stop_price > 0 else round(pick.sma20 * 0.965, 0)
+            pivot_p = pick.vdu_trigger_pivot if pick.vdu_trigger_pivot > 0 else round_krx_tick(pick.close * 1.01, "up")
+            ceil_p = pick.vdu_ceiling_price if pick.vdu_ceiling_price > 0 else round_krx_tick(pick.close * 1.08, "nearest")
+            stop_p = pick.vdu_stop_price if pick.vdu_stop_price > 0 else round_krx_tick(pick.sma20 * 0.965, "down")
+            rr_val = pick.vdu_rr_ratio if pick.vdu_rr_ratio > 0 else 2.0
+            risk_val = pick.vdu_risk_pct if pick.vdu_risk_pct > 0 else 4.0
             intra_badge = pick.vdu_intraday_badge or (
                 "30m·1h 9EMA턴업 · 고가마감" if pick.vdu_is_imminent else "30m·1h 수렴응축 · 돌파대기"
             )
@@ -1299,14 +1357,14 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
                 f"• 밸류 <code>{html.escape(_fmt_valuation_line(pick))}</code>",
                 f"• 강도 <code>{html.escape(_fmt_ryan_line(pick))}</code>",
                 f"• 타점 <code>돌파 {pivot_p:,.0f}원 · 전고 {ceil_p:,.0f}원</code>",
-                f"• 손절 <code>{stop_p:,.0f}원 (20MA·VDU 지지)</code>",
+                f"• 손절 <code>{stop_p:,.0f}원 (-{risk_val:.1f}%·손익비 {rr_val:.1f}R)</code>",
             ]
             blocks.append("\n".join(card_lines))
     else:
         blocks.append("• 금일 폭풍전야(VDU) 조건 부합 종목 없음")
 
     footer_block = "\n".join([
-        "🧭 <b>폭풍전야 가이드 (승률 80%·PF 4.3)</b>",
+        "🧭 <b>폭풍전야 가이드 (승률 79%·PF 3.9)</b>",
         "• 진입 <code>돌파타점+장중거래량 1.5x↑ 확인</code>",
         "• 반익 <code>+4% 반익 · 앞산전고 돌파시 홀딩</code>",
         "• 홀딩 <code>잔량 본절(+0.5%)후 주봉9EMA</code>",
