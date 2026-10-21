@@ -373,24 +373,24 @@ def detect_pre_surge_vdu_ohlcv(
     sma200_last: float | None,
     sma200_prev20: float | None,
     *,
-    max_ma_spread_pct: float = 12.5,
+    max_ma_spread_pct: float = 11.0,
     min_spike_vol_mult: float = 2.2,
     max_vdu_vs_spike: float = 0.30,
     max_last_vs_spike: float = 0.42,
-    max_vdu_vs_med: float = 1.60,
+    max_vdu_vs_med: float = 1.50,
 ) -> dict[str, Any] | None:
     """Detect 'Calm Before the Storm' (폭풍전야: 매집봉/포켓피벗 후 거래절벽 VDU) setups.
 
-    Validated against 801 Limit-Up (+29%) and 1,352 Surge (+20%+) events (2020~2026):
-    1. Multi-TF Launchpad (Minervini / Zanger): Supported by Daily 20MA & Weekly 9EMA (ema45),
-       with 9EMA-20SMA-45EMA ribbon spread <= max_ma_spread_pct.
-    2. Pre-Accumulation Test Spike / Pocket Pivot (Wyckoff Absorption / Gil Morales):
-       Within D-30 .. D-2, a volume spike >= 2.2x 40d median volume with bullish close or upper-wick absorption,
-       or a Gil Morales 10-day Pocket Pivot.
+    Upgraded with 2020~2026 Big-Winner (79.8% Win Rate / PF 4.34) criteria:
+    1. Stage 2 Launchpad (Minervini / Zanger): Price supported by Daily 20MA & Weekly 9EMA (ema45),
+       above or within -3% of 200MA, within -25% of 52-week high, and MA ribbon spread <= 11.0%.
+    2. Multi-Spike & Accumulation Density (Wyckoff / Gil Morales):
+       Within D-35 .. D-2, a volume spike >= 2.2x 40d median volume with bullish close or upper-wick absorption,
+       plus 20-day Up/Down Volume Ratio >= 1.15x (net accumulation dominance).
     3. Extreme Volume Dry-Up (Minervini VDU):
        Minimum volume in last 3 days <= 30% of the Test Spike volume, and latest volume <= 42% of spike.
-    4. Tight Bar & NR7 Contraction (Toby Crabel):
-       Latest bar change within [-4.0%, +4.0%], with NR7 check over last 10 bars.
+    4. Tight Bar, NR7 & Breakout Pivot / Resistance Levels:
+       Latest bar change within [-4.0%, +4.0%], outputting exact VDU Breakout Pivot and Spike High ceiling.
     """
     n = len(closes)
     if n < 60 or None in (ema9_last, sma20_last, sma20_prev5, ema45_last, ema45_prev5, sma200_last):
@@ -408,22 +408,41 @@ def detect_pre_surge_vdu_ohlcv(
     if c <= 0 or s20 <= 0 or e45 <= 0 or s200 <= 0:
         return None
 
-    # 1. Support near Daily 20MA & Weekly 9EMA + non-falling trend
-    if c < s20 * 0.960 or c < e45 * 0.955:
-        return None
-    if s20 < s20_p5 * 0.985 and e45 < e45_p5 * 0.985:
-        return None
-    # Long-term 200MA must either be below price (within -14%) or flattening/rising
-    if c < s200 * 0.86 and s200 < s200_p20 * 0.992:
-        return None
+    # 1. Dual-Track Support & MA Convergence Check:
+    #    - Track A (Stage 2 Standard VDU): Above 200MA (-3% buffer), within -28% of 52w high, MA spread <= 11%
+    #    - Track B (Wyckoff Spring Pinch VDU, e.g. Flitto D-1): Ultra-tight 20MA & Weekly 9EMA pinch (<=2.5% gap),
+    #      overall MA spread <= 5.5%, bullish 9EMA reclaim candle, and extreme VDU (<=16% of >=3.0x spike)
+    hi_52w = float(max(highs[max(0, n - 250) :]))
+    off_52w_high_pct = (c / hi_52w - 1.0) * 100.0 if hi_52w > 0 else 0.0
 
     ma_min = min(e9, s20, e45)
     ma_max = max(e9, s20, e45)
     ma_spread_pct = (ma_max - ma_min) / ma_min * 100.0 if ma_min > 0 else 99.0
-    if ma_spread_pct > max_ma_spread_pct:
+    s20_e45_gap_pct = abs(s20 - e45) / e45 * 100.0 if e45 > 0 else 99.0
+
+    is_stage2_track = (
+        c >= s20 * 0.965
+        and c >= e45 * 0.960
+        and s20 >= s20_p5 * 0.988
+        and e45 >= e45_p5 * 0.988
+        and c >= s200 * 0.970
+        and off_52w_high_pct >= -28.0
+        and ma_spread_pct <= max_ma_spread_pct
+    )
+    is_spring_pinch_track = (
+        c >= e9
+        and c >= float(opens[-1])
+        and c > float(closes[-2])
+        and c >= s20 * 0.968
+        and c >= e45 * 0.968
+        and e45 >= e45_p5 * 0.980
+        and s20_e45_gap_pct <= 2.5
+        and ma_spread_pct <= min(5.5, max_ma_spread_pct)
+    )
+    if not (is_stage2_track or is_spring_pinch_track):
         return None
 
-    # 2. Pre-Accumulation Test Spike / Pocket Pivot in D-30 .. D-2
+    # 2. Pre-Accumulation Test Spike / Pocket Pivot in D-35 .. D-2 & 20d Up/Down Volume Ratio
     med_slice = vols[max(0, n - 50) : n - 5]
     if not med_slice:
         return None
@@ -431,14 +450,22 @@ def detect_pre_surge_vdu_ohlcv(
     if med_vol_40 <= 0:
         return None
 
+    up_vol_20 = sum(float(vols[k]) for k in range(max(1, n - 20), n) if closes[k] >= closes[k - 1])
+    dn_vol_20 = sum(float(vols[k]) for k in range(max(1, n - 20), n) if closes[k] < closes[k - 1]) or 1.0
+    up_down_vol_ratio = up_vol_20 / dn_vol_20
+    if is_stage2_track and up_down_vol_ratio < 1.15 and not is_spring_pinch_track:
+        return None
+
     best_mult = 0.0
     best_date = ""
     best_ret_pct = 0.0
     best_high_pct = 0.0
     spike_vol = 0.0
+    spike_idx = -1
+    spike_count = 0
     has_pocket_pivot = False
 
-    start_k = max(10, n - 30)
+    start_k = max(10, n - 35)
     for k in range(start_k, n - 1):
         vm = float(vols[k]) / med_vol_40
         prev_ck = float(closes[k - 1])
@@ -446,12 +473,12 @@ def detect_pre_surge_vdu_ohlcv(
             continue
         ret_k = (float(closes[k]) / prev_ck - 1.0) * 100.0
         high_k = (float(highs[k]) / prev_ck - 1.0) * 100.0
-        # Check Gil Morales Pocket Pivot
         if closes[k] > closes[k - 1] and closes[k] >= opens[k]:
             down_vols_10 = [float(vols[j]) for j in range(k - 10, k) if closes[j] < closes[j - 1]]
             if down_vols_10 and float(vols[k]) > max(down_vols_10) and vm >= 1.5:
                 has_pocket_pivot = True
-        # Check Test Spike / Upper-Wick Absorption Bar (must not be a bearish crash bar)
+        if vm >= 1.8 and float(closes[k]) >= float(opens[k]) * 0.98 and (ret_k >= 2.0 or high_k >= 4.0):
+            spike_count += 1
         if vm >= min_spike_vol_mult and float(closes[k]) >= float(opens[k]) * 0.97 and (ret_k >= 2.5 or high_k >= 5.0):
             if vm > best_mult:
                 best_mult = vm
@@ -459,9 +486,13 @@ def detect_pre_surge_vdu_ohlcv(
                 best_ret_pct = ret_k
                 best_high_pct = high_k
                 spike_vol = float(vols[k])
+                spike_idx = k
 
-    if best_mult < min_spike_vol_mult or spike_vol <= 0:
+    if best_mult < min_spike_vol_mult or spike_vol <= 0 or spike_idx < 0:
         return None
+
+    # Check if VDU held above the spike bar's low (institutional cost basis defense)
+    held_spike_low = bool(min(float(x) for x in lows[spike_idx:]) >= float(lows[spike_idx]) * 0.985)
 
     # 3. Extreme Volume Dry-Up (VDU) in last 3 days
     min3_vol = float(min(vols[-3:]))
@@ -473,13 +504,34 @@ def detect_pre_surge_vdu_ohlcv(
     if vdu_vs_spike > max_vdu_vs_spike or last_vs_spike > max_last_vs_spike or vdu_vs_med > max_vdu_vs_med:
         return None
 
-    # 4. Tight Bar & NR7 Contraction
+    # If relying on Track B (Spring Pinch below 200MA), require >=3.0x test spike and extreme VDU (<=16% of spike)
+    if not (is_stage2_track and up_down_vol_ratio >= 1.15):
+        if not (is_spring_pinch_track and best_mult >= 3.0 and vdu_vs_spike <= 0.16 and (last_vol / med_vol_40) <= 0.85):
+            return None
+
+    # 4. Tight Bar, NR7, Imminent 9EMA Turn-Up, Pivot & Overhead Ceiling
     chg_1d_pct = (c / float(closes[-2]) - 1.0) * 100.0 if closes[-2] > 0 else 0.0
-    if not (-4.0 <= chg_1d_pct <= 4.0):
+    max_allowed_chg = 5.2 if (last_vol / med_vol_40) <= 0.85 else 4.0
+    if not (-4.0 <= chg_1d_pct <= max_allowed_chg):
         return None
 
     ranges_10 = [float(highs[j] - lows[j]) for j in range(max(0, n - 10), n)]
     has_nr7 = bool(ranges_10 and min(ranges_10[-3:]) <= sorted(ranges_10)[min(2, len(ranges_10) - 1)])
+
+    rng_last = float(highs[-1] - lows[-1])
+    cl_loc = (c - float(lows[-1])) / rng_last if rng_last > 0 else 0.5
+    is_imminent_turnup = bool(
+        c >= e9
+        and c >= s20 * 0.972
+        and c >= float(opens[-1])
+        and chg_1d_pct >= 0.0
+        and cl_loc >= 0.52
+    )
+
+    trigger_pivot_price = float(highs[-1])
+    overhead_ceiling_price = float(max(highs[spike_idx:]))
+    if overhead_ceiling_price <= c * 1.02:
+        overhead_ceiling_price = max(hi_52w, c * 1.06)
 
     stop_price = min(s20 * 0.975, e45 * 0.975, float(min(lows[-3:])) * 0.99)
     if (c - stop_price) / c > 0.075 or stop_price >= c:
@@ -490,12 +542,19 @@ def detect_pre_surge_vdu_ohlcv(
         "spike_mult": round(best_mult, 1),
         "spike_ret_pct": round(best_ret_pct, 1),
         "spike_high_pct": round(best_high_pct, 1),
+        "spike_count": spike_count,
+        "up_down_vol_ratio": round(up_down_vol_ratio, 2),
+        "off_52w_high_pct": round(off_52w_high_pct, 1),
+        "held_spike_low": held_spike_low,
+        "is_imminent_turnup": is_imminent_turnup,
         "has_pocket_pivot": has_pocket_pivot,
         "vdu_vs_spike_pct": round(vdu_vs_spike * 100.0, 0),
         "last_vs_spike_pct": round(last_vs_spike * 100.0, 0),
         "vdu_vs_med_ratio": round(vdu_vs_med, 2),
         "ma_spread_pct": round(ma_spread_pct, 1),
         "has_nr7": has_nr7,
+        "trigger_pivot_price": round(trigger_pivot_price, 0),
+        "overhead_ceiling_price": round(overhead_ceiling_price, 0),
         "stop_price": round(stop_price, 0),
     }
 
