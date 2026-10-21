@@ -377,18 +377,18 @@ def detect_pre_surge_vdu_ohlcv(
     min_spike_vol_mult: float = 2.2,
     max_vdu_vs_spike: float = 0.30,
     max_last_vs_spike: float = 0.42,
-    max_vdu_vs_med: float = 1.50,
+    max_vdu_vs_med: float = 0.95,
 ) -> dict[str, Any] | None:
     """Detect 'Calm Before the Storm' (폭풍전야: 매집봉/포켓피벗 후 거래절벽 VDU) setups.
 
     Upgraded with 2020~2026 Big-Winner (79.8% Win Rate / PF 4.34) criteria:
-    1. Stage 2 Launchpad (Minervini / Zanger): Price supported by Daily 20MA & Weekly 9EMA (ema45),
-       above or within -3% of 200MA, within -25% of 52-week high, and MA ribbon spread <= 11.0%.
+    1. Stage 2 Launchpad (Minervini / Zanger): Price supported tightly near Daily 20MA (-3.5%..+5.0%)
+       & Weekly 9EMA (ema45), above or within -3% of 200MA, within -28% of 52-week high, and MA spread <= 11.0%.
     2. Multi-Spike & Accumulation Density (Wyckoff / Gil Morales):
        Within D-35 .. D-2, a volume spike >= 2.2x 40d median volume with bullish close or upper-wick absorption,
        plus 20-day Up/Down Volume Ratio >= 1.15x (net accumulation dominance).
     3. Extreme Volume Dry-Up (Minervini VDU):
-       Minimum volume in last 3 days <= 30% of the Test Spike volume, and latest volume <= 42% of spike.
+       Minimum volume in last 3 days <= 30% of the Test Spike volume AND <= 0.95x of 40d median volume.
     4. Tight Bar, NR7 & Breakout Pivot / Resistance Levels:
        Latest bar change within [-4.0%, +4.0%], outputting exact VDU Breakout Pivot and Spike High ceiling.
     """
@@ -409,7 +409,7 @@ def detect_pre_surge_vdu_ohlcv(
         return None
 
     # 1. Dual-Track Support & MA Convergence Check:
-    #    - Track A (Stage 2 Standard VDU): Above 200MA (-3% buffer), within -28% of 52w high, MA spread <= 11%
+    #    - Track A (Stage 2 Standard VDU): Tightly near 20MA (-3.5%..+5.0%), above 200MA (-3% buffer), MA spread <= 11%
     #    - Track B (Wyckoff Spring Pinch VDU, e.g. Flitto D-1): Ultra-tight 20MA & Weekly 9EMA pinch (<=2.5% gap),
     #      overall MA spread <= 5.5%, bullish 9EMA reclaim candle, and extreme VDU (<=16% of >=3.0x spike)
     hi_52w = float(max(highs[max(0, n - 250) :]))
@@ -421,7 +421,7 @@ def detect_pre_surge_vdu_ohlcv(
     s20_e45_gap_pct = abs(s20 - e45) / e45 * 100.0 if e45 > 0 else 99.0
 
     is_stage2_track = (
-        c >= s20 * 0.965
+        s20 * 0.965 <= c <= s20 * 1.050
         and c >= e45 * 0.960
         and s20 >= s20_p5 * 0.988
         and e45 >= e45_p5 * 0.988
