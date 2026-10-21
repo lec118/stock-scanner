@@ -4,6 +4,7 @@ symbols_file = "data/reference/symbols.csv"
 database = "state/scanner.sqlite"
 poll_seconds = 60
 daily_only = true
+vdu_only = true
 daily_scan_hour = 15
 daily_scan_minute = 40
 daily_history_bars = 220

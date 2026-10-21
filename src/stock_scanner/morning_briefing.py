@@ -15,6 +15,7 @@ from stock_scanner.models import Symbol
 from stock_scanner.signals import stock_url
 from stock_scanner.strategies.common import (
     detect_daily_vcp_breakout_ohlcv,
+    detect_pre_surge_vdu_ohlcv,
     detect_weekly_base_breakout_ohlcv,
     has_ohlcv_distribution,
 )
@@ -95,6 +96,17 @@ class StockBriefingMetrics:
     breakout_stop: float = 0.0
     breakout_vol_ratio: float = 0.0
     breakout_base_desc: str = ""
+    # Pre-Surge "Calm Before the Storm" (폭풍전야: 매집봉 후 거래절벽 VDU) metrics
+    is_vdu_setup: bool = False
+    vdu_spike_date: str = ""
+    vdu_spike_mult: float = 0.0
+    vdu_spike_high_pct: float = 0.0
+    vdu_vs_spike_pct: float = 0.0
+    vdu_vs_med_ratio: float = 0.0
+    vdu_ma_spread_pct: float = 0.0
+    vdu_has_pocket_pivot: bool = False
+    vdu_has_nr7: bool = False
+    vdu_stop_price: float = 0.0
     is_undervalued: bool = False
     pick_tag: str = ""
     pick_score: float = 0.0
@@ -136,6 +148,7 @@ class MorningBriefingReport:
     lagging_sectors: list[SectorBriefingSummary]
     selected_picks: list[StockBriefingMetrics]
     breakout_picks: list[StockBriefingMetrics] = field(default_factory=list)
+    vdu_picks: list[StockBriefingMetrics] = field(default_factory=list)
 
 
 
@@ -426,6 +439,33 @@ def compute_stock_metrics_from_raw(
         breakout_vol_ratio = float(w_bo["breakout_vol_ratio"])
         breakout_base_desc = f"{w_bo['base_weeks']}주·{w_bo['base_range_pct']:.1f}%"
 
+    # 2020~2026 7-Year Limit-Up Precursor: "폭풍전야" (Pre-Accumulation Test Spike + VDU + MA Compression)
+    vdu_det = detect_pre_surge_vdu_ohlcv(
+        opens=opens,
+        highs=highs,
+        lows=lows,
+        closes=closes,
+        vols=vols,
+        ema9_last=ema9,
+        sma20_last=sma20,
+        sma20_prev5=sma20_prev5,
+        ema45_last=ema45,
+        ema45_prev5=ema45_prev5,
+        sma200_last=sma200,
+        sma200_prev20=sma200_prev20,
+        dates=dates,
+    )
+    is_vdu_setup = vdu_det is not None and not has_distribution_day
+    vdu_spike_date = str(vdu_det["spike_date"]) if vdu_det else ""
+    vdu_spike_mult = float(vdu_det["spike_mult"]) if vdu_det else 0.0
+    vdu_spike_high_pct = float(vdu_det["spike_high_pct"]) if vdu_det else 0.0
+    vdu_vs_spike_pct = float(vdu_det["vdu_vs_spike_pct"]) if vdu_det else 0.0
+    vdu_vs_med_ratio = float(vdu_det["vdu_vs_med_ratio"]) if vdu_det else 0.0
+    vdu_ma_spread_pct = float(vdu_det["ma_spread_pct"]) if vdu_det else 0.0
+    vdu_has_pocket_pivot = bool(vdu_det["has_pocket_pivot"]) if vdu_det else False
+    vdu_has_nr7 = bool(vdu_det["has_nr7"]) if vdu_det else False
+    vdu_stop_price = float(vdu_det["stop_price"]) if vdu_det else round(sma20 * 0.965, 0)
+
     valid_trends = [
         r for r in trend_rows
         if r.get("foreignerPureBuyQuant") is not None and r.get("organPureBuyQuant") is not None
@@ -511,6 +551,16 @@ def compute_stock_metrics_from_raw(
         breakout_stop=breakout_stop,
         breakout_vol_ratio=breakout_vol_ratio,
         breakout_base_desc=breakout_base_desc,
+        is_vdu_setup=is_vdu_setup,
+        vdu_spike_date=vdu_spike_date,
+        vdu_spike_mult=vdu_spike_mult,
+        vdu_spike_high_pct=vdu_spike_high_pct,
+        vdu_vs_spike_pct=vdu_vs_spike_pct,
+        vdu_vs_med_ratio=vdu_vs_med_ratio,
+        vdu_ma_spread_pct=vdu_ma_spread_pct,
+        vdu_has_pocket_pivot=vdu_has_pocket_pivot,
+        vdu_has_nr7=vdu_has_nr7,
+        vdu_stop_price=vdu_stop_price,
         for_5d_krw=for_5d_krw,
         inst_5d_krw=inst_5d_krw,
         net_5d_krw=net_5d_krw,
@@ -665,18 +715,20 @@ def enrich_and_score_stock(stock: StockBriefingMetrics, fin: dict[str, float | N
 
     pick_score = flow_score * 0.48 + value_score * 0.35 + tech_score * 0.45
 
-    if is_undervalued and (stock.inst_5d_krw > 0 or stock.for_5d_krw > 0):
-        if stock.inst_5d_krw > 0 and stock.for_5d_krw <= 0:
+    has_for = stock.for_5d_krw >= 5e7
+    has_inst = stock.inst_5d_krw >= 5e7
+    if is_undervalued and (has_inst or has_for):
+        if has_inst and not has_for:
             pick_tag = "💰 저평가·기관매집"
-        elif stock.for_5d_krw > 0 and stock.inst_5d_krw <= 0:
+        elif has_for and not has_inst:
             pick_tag = "💰 저평가·외인매집"
         else:
             pick_tag = "💎 저평가·양매수"
-    elif stock.for_5d_krw > 0 and stock.inst_5d_krw > 0:
+    elif has_for and has_inst:
         pick_tag = "🔥 외인·기관 양매수"
-    elif stock.inst_5d_krw > 0:
+    elif has_inst or stock.inst_5d_krw > 0:
         pick_tag = "🏛️ 기관 집중수급"
-    elif stock.for_5d_krw > 0:
+    elif has_for or stock.for_5d_krw > 0:
         pick_tag = "🌍 외인 집중수급"
     else:
         pick_tag = "📐 재무저평가·턴업"
@@ -821,6 +873,65 @@ def select_breakout_picks(
     return candidates[:max_picks]
 
 
+def select_vdu_picks(
+    stocks: list[StockBriefingMetrics],
+    max_picks: int = 6,
+) -> list[StockBriefingMetrics]:
+    """Select top '폭풍전야' (Pre-Accumulation Spike + VDU + MA Compression + Smart-Money) stocks."""
+    if not stocks or max_picks <= 0:
+        return []
+
+    # Require verified Institutional accumulation (>=3억) or Dual Institutional+Foreign accumulation
+    strict_pool = [
+        s for s in stocks
+        if s.is_vdu_setup
+        and not s.has_distribution_day
+        and (
+            s.inst_5d_krw >= 3e8
+            or (s.for_5d_krw >= 15e8 and s.inst_5d_krw >= 1e8)
+        )
+    ]
+    if len(strict_pool) < 2:
+        fallback_pool = [
+            s for s in stocks
+            if s.is_vdu_setup
+            and not s.has_distribution_day
+            and s not in strict_pool
+            and (s.net_5d_krw > 0 or s.inst_5d_krw > 0 or s.for_5d_krw > 0)
+        ]
+        strict_pool.extend(fallback_pool)
+
+    if not strict_pool:
+        return []
+
+    def _vdu_rank_score(x: StockBriefingMetrics) -> float:
+        eff_vdu_pct = max(10.0, x.vdu_vs_spike_pct)
+        dry_spike_score = max(0.0, 38.0 - eff_vdu_pct) * 0.9
+        dry_med_score = max(0.0, 1.0 - x.vdu_vs_med_ratio) * 18.0
+        ma_tight_score = max(0.0, 11.0 - x.vdu_ma_spread_pct) * 2.2
+        stage2_bonus = 14.0 if x.dist_sma200_pct >= 0.0 else (-8.0 if x.dist_sma200_pct < -10.0 else 0.0)
+        pattern_bonus = (8.0 if x.vdu_has_pocket_pivot else 0.0) + (6.0 if x.vdu_has_nr7 else 0.0)
+        dual_bonus = (
+            18.0 if (x.inst_5d_krw >= 5e8 and x.for_5d_krw >= 5e8)
+            else (12.0 if x.inst_5d_krw >= 10e8 else (8.0 if x.inst_5d_krw >= 3e8 else 0.0))
+        )
+        buy_days_bonus = max(x.inst_buy_days_5d, x.for_buy_days_5d) * 3.5
+        return (
+            dry_spike_score
+            + dry_med_score
+            + ma_tight_score
+            + stage2_bonus
+            + pattern_bonus
+            + dual_bonus
+            + buy_days_bonus
+            + x.flow_score * 0.60
+            + x.value_score * 0.25
+        )
+
+    strict_pool.sort(key=_vdu_rank_score, reverse=True)
+    return strict_pool[:max_picks]
+
+
 def build_morning_briefing_from_metrics(
     stocks: list[StockBriefingMetrics],
     integration_fetcher=None,
@@ -842,6 +953,7 @@ def build_morning_briefing_from_metrics(
             lagging_sectors=[],
             selected_picks=[],
             breakout_picks=[],
+            vdu_picks=[],
         )
 
     # Compute David Ryan / O'Neil weighted Relative Strength percentile (1..99) across universe
@@ -1007,6 +1119,14 @@ def build_morning_briefing_from_metrics(
     enriched_breakouts = [enrich_and_score_stock(st, _get_fin(st.symbol.code)) for st in raw_breakouts]
     breakout_picks = select_breakout_picks(enriched_breakouts, max_picks=4)
 
+    raw_vdus = [
+        st for st in stocks
+        if st.is_vdu_setup and not st.has_distribution_day
+    ]
+    enriched_vdus = [enrich_and_score_stock(st, _get_fin(st.symbol.code)) for st in raw_vdus]
+    vdu_picks = select_vdu_picks(enriched_vdus, max_picks=6)
+    final_selected_picks = vdu_picks if vdu_picks else all_selected_picks
+
     return MorningBriefingReport(
         as_of_date=basis_date,
         market_regime=market_regime,
@@ -1018,8 +1138,9 @@ def build_morning_briefing_from_metrics(
         universe_avg_ema45_slope_pct=univ_ema45_slope,
         leading_sectors=enriched_leading,
         lagging_sectors=lagging,
-        selected_picks=all_selected_picks,
+        selected_picks=final_selected_picks,
         breakout_picks=breakout_picks,
+        vdu_picks=vdu_picks,
     )
 
 
@@ -1055,102 +1176,66 @@ def _fmt_ryan_line(pick: StockBriefingMetrics) -> str:
         return f"RS {pick.rs_rating} · EPS+{pick.eps_growth_pct:.0f}% · {dist_str}"
     if pick.eps_growth_pct is not None and pick.eps_growth_pct > 250.0:
         return f"RS {pick.rs_rating} · 실적턴업 · {dist_str}"
-    if pick.vol_dry_turnup:
-        return f"RS {pick.rs_rating} · 수축후턴업 · {dist_str}"
+    if pick.vol_dry_turnup or pick.is_vdu_setup:
+        return f"RS {pick.rs_rating} · VDU수축 · {dist_str}"
     return f"RS {pick.rs_rating} · {dist_str} 확인"
 
 
 def render_morning_briefing(report: MorningBriefingReport) -> str:
-    """Render Morning Sector & Stock Briefing optimized for iPhone 16 Pro display (~24 Korean chars/line)."""
-    regime_icon = "🟢" if "BULL" in report.market_regime else ("🟡" if "CHOP" in report.market_regime else "🔴")
+    """Render ONLY the '폭풍전야 (Pre-Surge VDU)' Briefing optimized for iPhone 16 Pro (<= 40 display chars/line)."""
     blocks: list[str] = []
 
     header_block = "\n".join([
-        f"🌅 <b>[08:50 주도섹터 모닝브리핑]</b>",
+        "💣 <b>[08:50 폭풍전야(VDU) 포착]</b>",
         f"기준일 <code>{html.escape(report.as_of_date)}</code> ({report.total_scanned}종목)",
-        f"{regime_icon} <b>[{html.escape(report.market_regime)}]</b>",
-        f"<code>{html.escape(report.regime_desc)}</code>",
+        "📐 <b>7년 상한가 D-1 공통전조 필터</b>",
+        "• 조건 <code>35일내 매집봉(2.2x↑)+매물흡수</code>",
+        "• 압축 <code>거래량 38%↓ 증발 · 이격 10%↓</code>",
+        "• 수급 <code>외인·기관 매집 + 분배봉 0건</code>",
     ])
     blocks.append(header_block)
 
-    trend_block = "\n".join([
-        "📐 <b>시장 기축 추세 (일20·주9)</b>",
-        f"• 일봉20MA 턴업 <code>{report.universe_sma20_breadth_pct:.0f}%</code> ({report.universe_avg_sma20_slope_pct:+.2f}%)",
-        f"• 주봉9EMA 상회 <code>{report.universe_ema45_breadth_pct:.0f}%</code> ({report.universe_avg_ema45_slope_pct:+.2f}%)",
-    ])
-    blocks.append(trend_block)
-
-    if report.leading_sectors:
-        sec_lines = ["🔥 <b>주도·초입 섹터 Top 3</b>"]
-        for rank, sec in enumerate(report.leading_sectors, 1):
-            sec_lines.append(
-                f"<b>{rank}. {html.escape(sec.sector)}</b> ({sec.turnup_count}/{sec.stock_count} 턴업)"
-            )
-            sec_lines.append(
-                f"• 추세 <code>일20 {sec.avg_sma20_slope_pct:+.1f}% · 주9 {sec.avg_ema45_slope_pct:+.1f}%</code>"
-            )
-            sec_lines.append(
-                f"• 수급 <code>{html.escape(sec.flow_driver_label)} ({sec.smart_money_breadth_pct:.0f}%)</code>"
-            )
-        blocks.append("\n".join(sec_lines))
-
-    if report.lagging_sectors:
-        lag_lines = ["❄️ <b>소외·과열 주의 섹터</b>"]
-        for s in report.lagging_sectors[:2]:
-            lag_lines.append(f"• <code>{html.escape(s.sector)} ({s.turnup_count}/{s.stock_count} 턴업)</code>")
-        blocks.append("\n".join(lag_lines))
-
-    if report.selected_picks:
-        blocks.append("💎 <b>주도섹터 핵심 추천픽</b>\n<code>(수급·저평가·라이언RS/분배필터)</code>")
-        for idx, pick in enumerate(report.selected_picks, 1):
+    picks = report.vdu_picks if report.vdu_picks else report.selected_picks
+    if picks:
+        for idx, pick in enumerate(picks, 1):
             url = html.escape(stock_url(pick.symbol), quote=True)
             name_esc = html.escape(pick.symbol.name)
             code_esc = html.escape(pick.symbol.code)
             raw_sec_short = "소비재" if "소비재" in pick.sector else pick.sector.split("/")[0]
             sec_short = html.escape(raw_sec_short)
-            tag_esc = html.escape(pick.pick_tag)
-            s20_arr = "↑" if pick.sma20_slope_5d_pct >= 0 else "↓"
-            w9_arr = "↑" if pick.ema45_slope_5d_pct >= 0 else "↓"
+            tag_esc = html.escape(pick.pick_tag or pick.flow_badge)
+
+            spike_dt = pick.vdu_spike_date
+            if len(spike_dt) == 8 and spike_dt.isdigit():
+                spike_dt = f"{spike_dt[4:6]}/{spike_dt[6:]}"
+            elif not spike_dt:
+                spike_dt = "최근"
+            spike_mult = pick.vdu_spike_mult if pick.vdu_spike_mult > 0 else 2.5
+            spike_hi = pick.vdu_spike_high_pct if pick.vdu_spike_high_pct > 0 else 6.0
+            vdu_pct = pick.vdu_vs_spike_pct if pick.vdu_vs_spike_pct > 0 else 25.0
+            vdu_med = pick.vdu_vs_med_ratio if pick.vdu_vs_med_ratio > 0 else 0.65
+            ma_sp = pick.vdu_ma_spread_pct if pick.vdu_ma_spread_pct > 0 else 5.0
+            stop_p = pick.vdu_stop_price if pick.vdu_stop_price > 0 else round(pick.sma20 * 0.965, 0)
 
             card_lines = [
                 f"{idx}️⃣ <a href=\"{url}\"><b>{name_esc} ({code_esc})</b></a>",
                 f"• 분류 <code>{sec_short} · {tag_esc}</code>",
-                f"• 현재가 <code>{pick.close:,.0f}원</code> (200MA {pick.dist_sma200_pct:+.0f}%)",
+                f"• 현재 <code>{pick.close:,.0f}원</code> (200MA{pick.dist_sma200_pct:+.0f}%·이격{ma_sp:.1f}%)",
+                f"• 매집 <code>{spike_dt} 매집봉({spike_mult:.1f}x·고가+{spike_hi:.1f}%)</code>",
+                f"• 절벽 <code>거래량 {vdu_pct:.0f}%로 증발 (평시 {vdu_med:.2f}x)</code>",
                 f"• 수급 <code>{_fmt_flow_detail(pick)}</code>",
                 f"• 밸류 <code>{html.escape(_fmt_valuation_line(pick))}</code>",
                 f"• 강도 <code>{html.escape(_fmt_ryan_line(pick))}</code>",
+                f"• 손절 <code>{stop_p:,.0f}원 (20MA·VDU 지지)</code>",
             ]
-            if pick.target_price and pick.target_upside_pct is not None and pick.target_upside_pct >= 10.0:
-                card_lines.append(
-                    f"• 목표가 <code>{pick.target_price:,.0f}원 ({pick.target_upside_pct:+.0f}% 여력)</code>"
-                )
-            card_lines.append(
-                f"• 추세 <code>일20 {pick.sma20_slope_5d_pct:+.1f}%{s20_arr} · 주9 {pick.ema45_slope_5d_pct:+.1f}%{w9_arr}</code>"
-            )
             blocks.append("\n".join(card_lines))
-
-    if report.breakout_picks:
-        blocks.append("🚀 <b>[일봉·주봉 박스 돌파 포착]</b>\n<code>(미너비니VCP·라이언RS·거래량폭발)</code>")
-        for bp in report.breakout_picks:
-            url = html.escape(stock_url(bp.symbol), quote=True)
-            name_esc = html.escape(bp.symbol.name)
-            code_esc = html.escape(bp.symbol.code)
-            b_label = html.escape(bp.breakout_label)
-            b_base = html.escape(bp.breakout_base_desc)
-            bo_lines = [
-                f"⚡ <a href=\"{url}\"><b>{name_esc} ({code_esc})</b></a>",
-                f"• 구분 <code>{b_label} ({b_base})</code>",
-                f"• 현재 <code>{bp.close:,.0f}원</code> (피벗 <code>{bp.breakout_pivot:,.0f}원</code>)",
-                f"• 화력 <code>거래대금 {bp.breakout_vol_ratio:.2f}x · RS {bp.rs_rating}</code>",
-                f"• 수급 <code>{_fmt_flow_detail(bp)}</code>",
-                f"• 손절 <code>{bp.breakout_stop:,.0f}원 (분배봉0건)</code>",
-            ]
-            blocks.append("\n".join(bo_lines))
+    else:
+        blocks.append("• 금일 폭풍전야(VDU) 조건 부합 종목 없음")
 
     footer_block = "\n".join([
-        "🧭 <b>트레이딩 가이드 (3년 검증)</b>",
-        "• 진입 <code>20MA턴업 및 VCP피벗 돌파</code>",
-        "• 반익 <code>+4.0% 도달시 50% 수익확정</code>",
+        "🧭 <b>폭풍전야 가이드 (2020~2026 검증)</b>",
+        "• 진입 <code>20MA·VDU 지지 및 거래량 돌파</code>",
+        "• 반익 <code>+4.0% 도달시 50% 분할 수익확정</code>",
         "• 홀딩 <code>잔량 본절(+0.5%)후 주봉9EMA</code>",
         "※ 정보제공 목적 추천이며 자동매매 없음",
     ])

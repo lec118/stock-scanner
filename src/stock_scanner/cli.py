@@ -272,6 +272,7 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
 
     jobs: list[DailyJob] = []
     resources = []
+    vdu_only = bool(settings.get("scanner", {}).get("vdu_only", False))
     try:
         if "krx" in markets and bool(settings.get("morning_briefing", {}).get("enabled", True)):
             mb_cfg = settings.get("morning_briefing", {})
@@ -285,51 +286,52 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
                 weekdays=frozenset({0, 1, 2, 3, 4}),
             ))
 
-        for market in markets:
-            scan_once, store, tracker = make_scan_once(root, settings, market=market, timeframe="daily")
-            resources.append((store, tracker))
-            scanner_config = settings.get("scanner_us" if market == "us" else "scanner", {})
-            hour_key = "daily_scan_hour_kst" if market == "us" else "daily_scan_hour"
-            minute_key = "daily_scan_minute_kst" if market == "us" else "daily_scan_minute"
-            weekdays = frozenset({1, 2, 3, 4, 5} if market == "us" else {0, 1, 2, 3, 4})
-            jobs.append(DailyJob(
-                name=f"{market.upper()}_DAILY", scan_once=scan_once,
-                hour=int(scanner_config.get(hour_key, 6 if market == "us" else 15)),
-                minute=int(scanner_config.get(minute_key, 30 if market == "us" else 40)),
-                weekdays=weekdays,
-            ))
-
-        if "us" in markets:
-            scan_weekly_us, store_w_us, tracker_w_us = make_scan_once(root, settings, market="us", timeframe="weekly")
-            resources.append((store_w_us, tracker_w_us))
-            jobs.append(DailyJob(
-                name="US_WEEKLY", scan_once=scan_weekly_us,
-                hour=6, minute=35,
-                weekdays=frozenset({5}),
-            ))
-
-        if "krx" in markets:
-            scan_weekly, store_w, tracker_w = make_scan_once(root, settings, market="krx", timeframe="weekly")
-            resources.append((store_w, tracker_w))
-            jobs.append(DailyJob(
-                name="KRX_WEEKLY", scan_once=scan_weekly,
-                hour=9, minute=0,
-                weekdays=frozenset({5}),
-            ))
-
-            monthly_enabled = bool(
-                settings.get("monthly_watch", {}).get("enabled", False)
-                or settings.get("monthly_compression", {}).get("enabled", False)
-            )
-            if monthly_enabled:
-                scan_monthly, store_m, tracker_m = make_scan_once(root, settings, market="krx", timeframe="monthly")
-                resources.append((store_m, tracker_m))
+        if not vdu_only:
+            for market in markets:
+                scan_once, store, tracker = make_scan_once(root, settings, market=market, timeframe="daily")
+                resources.append((store, tracker))
+                scanner_config = settings.get("scanner_us" if market == "us" else "scanner", {})
+                hour_key = "daily_scan_hour_kst" if market == "us" else "daily_scan_hour"
+                minute_key = "daily_scan_minute_kst" if market == "us" else "daily_scan_minute"
+                weekdays = frozenset({1, 2, 3, 4, 5} if market == "us" else {0, 1, 2, 3, 4})
                 jobs.append(DailyJob(
-                    name="KRX_MONTHLY", scan_once=scan_monthly,
-                    hour=16, minute=30,
-                    weekdays=frozenset({0, 1, 2, 3, 4}),
-                    cadence="monthly",
+                    name=f"{market.upper()}_DAILY", scan_once=scan_once,
+                    hour=int(scanner_config.get(hour_key, 6 if market == "us" else 15)),
+                    minute=int(scanner_config.get(minute_key, 30 if market == "us" else 40)),
+                    weekdays=weekdays,
                 ))
+
+            if "us" in markets:
+                scan_weekly_us, store_w_us, tracker_w_us = make_scan_once(root, settings, market="us", timeframe="weekly")
+                resources.append((store_w_us, tracker_w_us))
+                jobs.append(DailyJob(
+                    name="US_WEEKLY", scan_once=scan_weekly_us,
+                    hour=6, minute=35,
+                    weekdays=frozenset({5}),
+                ))
+
+            if "krx" in markets:
+                scan_weekly, store_w, tracker_w = make_scan_once(root, settings, market="krx", timeframe="weekly")
+                resources.append((store_w, tracker_w))
+                jobs.append(DailyJob(
+                    name="KRX_WEEKLY", scan_once=scan_weekly,
+                    hour=9, minute=0,
+                    weekdays=frozenset({5}),
+                ))
+
+                monthly_enabled = bool(
+                    settings.get("monthly_watch", {}).get("enabled", False)
+                    or settings.get("monthly_compression", {}).get("enabled", False)
+                )
+                if monthly_enabled:
+                    scan_monthly, store_m, tracker_m = make_scan_once(root, settings, market="krx", timeframe="monthly")
+                    resources.append((store_m, tracker_m))
+                    jobs.append(DailyJob(
+                        name="KRX_MONTHLY", scan_once=scan_monthly,
+                        hour=16, minute=30,
+                        weekdays=frozenset({0, 1, 2, 3, 4}),
+                        cadence="monthly",
+                    ))
 
         print("[Scheduler] registered jobs=" + ", ".join(
             f"{job.name}@{job.hour:02d}:{job.minute:02d} KST" for job in jobs
