@@ -16,6 +16,7 @@ from stock_scanner.signals import stock_url
 from stock_scanner.strategies.common import (
     detect_daily_vcp_breakout_ohlcv,
     detect_weekly_base_breakout_ohlcv,
+    has_ohlcv_distribution,
 )
 from stock_scanner.universe import get_stock_sector
 
@@ -141,53 +142,95 @@ class MorningBriefingReport:
 def normalize_sector(raw_sector: str, name: str) -> str:
     raw = (raw_sector or "").strip()
     if any(k in raw for k in ("반도체",)) or any(
-        k in name for k in ("하이닉스", "삼성전자", "한미반도체", "리노공업", "이오테크닉스", "HPSP", "주성엔지니어링", "원익IPS", "피에스케이", "테크윙", "제주반도체", "동진쎄미켐", "솔브레인")
+        k in name for k in (
+            "하이닉스", "삼성전자", "한미반도체", "리노공업", "이오테크닉스", "HPSP",
+            "주성엔지니어링", "원익IPS", "피에스케이", "테크윙", "제주반도체", "동진쎄미켐",
+            "솔브레인", "하나마이크론", "해성디에스", "티씨케이", "두산테스나", "코세스", "티이엠씨",
+        )
     ):
         return "반도체/AI하드웨어"
     if any(k in raw for k in ("제약", "바이오", "생물", "의료", "헬스케어")) or any(
-        k in name for k in ("셀트리온", "삼성에피스", "유한양행", "알테오젠", "HLB", "삼천당", "리가켐", "펩트론", "보로노이", "파마리서치", "휴젤", "클래시스", "씨젠", "한미약품", "녹십자", "대웅", "오스코텍", "에이비엘", "신풍제약", "일동제약")
+        k in name for k in (
+            "셀트리온", "삼성에피스", "유한양행", "알테오젠", "HLB", "삼천당", "리가켐",
+            "펩트론", "보로노이", "파마리서치", "휴젤", "클래시스", "씨젠", "한미약품",
+            "녹십자", "대웅", "오스코텍", "에이비엘", "신풍제약", "일동제약", "동국제약",
+            "종근당", "SK바이오", "차바이오", "루닛", "케어젠", "메디톡스", "대원제약",
+        )
     ):
         return "제약/바이오/헬스케어"
     if any(k in raw for k in ("화장품", "음식료", "식품", "담배", "섬유", "의류", "백화점", "유통", "호텔", "레저")) or any(
-        k in name for k in ("F&F", "CJ제일제당", "삼양식품", "아모레", "에이피알", "한국콜마", "코스맥스", "오리온", "농심", "하이트진로", "롯데웰푸드", "빙그레", "신세계", "현대백화점", "서부T&D", "파라다이스", "강원랜드")
+        k in name for k in (
+            "F&F", "CJ제일제당", "삼양식품", "아모레", "LG생활건강", "에이피알", "한국콜마",
+            "코스맥스", "오리온", "농심", "하이트진로", "롯데웰푸드", "빙그레", "KT&G",
+            "신세계", "현대백화점", "서부T&D", "파라다이스", "강원랜드", "호텔신라", "이마트",
+        )
     ):
         return "화장품/음식료/소비재"
     if any(k in raw for k in ("전기장비", "전선", "전력")) or any(
-        k in name for k in ("효성중공업", "HD현대일렉", "LS ELECTRIC", "일진전기", "제룡전기", "산일전기", "대한전선", "두산에너빌리티", "비에이치아이")
+        k in name for k in (
+            "효성중공업", "HD현대일렉", "LS ELECTRIC", "일진전기", "제룡전기", "산일전기",
+            "대한전선", "두산에너빌리티", "비에이치아이", "LS에코에너지",
+        )
     ):
         return "전력기기/원전/에너지"
     if any(k in raw for k in ("조선", "방위", "우주", "항공")) or any(
-        k in name for k in ("한화에어로", "현대로템", "LIG넥스원", "한국항공우주", "한화시스템", "HD한국조선", "HD현대중공업", "삼성중공업", "한화오션", "HD현대미포")
+        k in name for k in (
+            "한화에어로", "현대로템", "LIG넥스원", "한국항공우주", "한화시스템", "HD한국조선",
+            "HD현대중공업", "삼성중공업", "한화오션", "HD현대미포", "한화엔진",
+        )
     ):
         return "조선/방산/우주"
     if any(k in raw for k in ("자동차",)) or any(
-        k in name for k in ("현대차", "기아", "현대모비스", "현대위아", "HL만도", "성우하이텍", "에스엘", "한온시스템", "한국타이어")
+        k in name for k in (
+            "현대차", "기아", "현대모비스", "현대위아", "HL만도", "성우하이텍", "에스엘",
+            "한온시스템", "한국타이어", "금호타이어", "넥센타이어",
+        )
     ):
         return "자동차/모빌리티"
     if any(
-        k in name for k in ("LG에너지솔루션", "삼성SDI", "에코프로", "엘앤에프", "포스코퓨처엠", "코스모신소재", "엔켐", "대주전자재료", "레이크머티리얼즈", "피엔티", "씨아이에스", "롯데에너지머티리얼즈", "솔루스첨단소재")
+        k in name for k in (
+            "LG에너지솔루션", "삼성SDI", "에코프로", "엘앤에프", "포스코퓨처엠", "코스모신소재",
+            "엔켐", "대주전자재료", "레이크머티리얼즈", "피엔티", "씨아이에스", "롯데에너지머티리얼즈",
+            "솔루스첨단소재", "SK아이이테크놀로지", "LS머트리얼즈",
+        )
     ):
         return "2차전지/전고체"
-    if any(k in raw for k in ("은행", "증권", "보험", "금융", "지주", "복합기업", "창투")) or any(
-        k in name for k in ("금융", "지주", "은행", "증권", "화재", "생명", "신한", "KB", "하나", "우리", "메리츠", "미래에셋", "키움", "NH투자", "삼성카드", "CJ", "SK", "LG", "GS", "LS", "두산", "한화", "코오롱", "효성")
-    ):
-        return "지주/금융/밸류업"
     if any(k in raw for k in ("기계", "로봇")) or any(
-        k in name for k in ("레인보우로보", "두산로보틱스", "로보티즈", "에스피지", "뉴로메카", "유일로보틱스", "HD현대인프라", "HD현대건설기계")
+        k in name for k in (
+            "레인보우로보", "두산로보틱스", "로보티즈", "에스피지", "뉴로메카", "유일로보틱스",
+            "HD현대인프라", "HD현대건설기계", "두산밥캣",
+        )
     ):
         return "기계/로봇/자동화"
     if any(k in raw for k in ("IT", "소프트웨어", "게임", "미디어", "엔터", "방송", "통신")) or any(
-        k in name for k in ("NAVER", "카카오", "크래프톤", "엔씨소프트", "넷마블", "펄어비스", "하이브", "JYP", "에스엠", "와이지", "삼성에스디에스", "더존비즈온", "카페24")
+        k in name for k in (
+            "NAVER", "카카오", "크래프톤", "엔씨소프트", "넷마블", "펄어비스", "하이브",
+            "JYP", "에스엠", "와이지", "삼성에스디에스", "더존비즈온", "카페24",
+            "SK텔레콤", "KT", "LG유플러스", "디어유", "스튜디오드래곤",
+        )
     ):
         return "IT플랫폼/게임/엔터"
     if any(k in raw for k in ("전기제품", "전자장비", "디스플레이", "핸드셋", "통신장비")) or any(
-        k in name for k in ("삼성전기", "LG이노텍", "LG디스플레이", "LG전자", "비에이치", "이수페타시스", "대덕전자", "심텍", "리튬", "쏠리드", "오이솔루션")
+        k in name for k in (
+            "삼성전기", "LG이노텍", "LG디스플레이", "LG전자", "비에이치", "이수페타시스",
+            "대덕전자", "심텍", "리튬", "쏠리드", "오이솔루션",
+        )
     ):
         return "IT부품/전자장비"
     if any(k in raw for k in ("화학", "철강", "비철", "금속", "소재", "정유")) or any(
-        k in name for k in ("POSCO", "포스코", "현대제철", "고려아연", "풍산", "LG화학", "롯데케미칼", "금호석유", "한화솔루션", "SK이노베이션", "S-Oil", "OCI")
+        k in name for k in (
+            "POSCO", "포스코", "현대제철", "고려아연", "풍산", "LG화학", "롯데케미칼",
+            "금호석유", "한화솔루션", "SK이노베이션", "S-Oil", "OCI", "SKC", "효성티앤씨", "효성첨단소재",
+        )
     ):
         return "화학/철강/소재"
+    if any(k in raw for k in ("은행", "증권", "보험", "금융", "지주", "복합기업", "창투")) or any(
+        k in name for k in (
+            "금융", "지주", "홀딩스", "은행", "증권", "화재", "생명", "해상", "신한", "KB",
+            "하나금융", "우리금융", "메리츠", "미래에셋", "키움", "NH투자", "삼성카드",
+        )
+    ) or name in ("CJ", "SK", "LG", "GS", "LS", "두산", "한화", "코오롱", "효성", "HD현대", "DL", "SK스퀘어"):
+        return "지주/금융/밸류업"
     if any(k in raw for k in ("건설", "건축", "시멘트", "해운", "운송", "물류", "항공운수")):
         return "건설/운송/인프라"
     return "기타산업"
@@ -285,14 +328,6 @@ def compute_stock_metrics_from_raw(
     ema45_slope_5d_pct = (ema45 / ema45_prev5 - 1.0) * 100.0 if ema45_prev5 > 0 else 0.0
     dist_sma200_pct = (close / sma200 - 1.0) * 100.0 if sma200 > 0 else 0.0
 
-    # Turn-up Case A: Above rising 20MA
-    # Turn-up Case B: Golden-cross breakout above flattening 20MA (e.g. Orion 271560 bottom reversal)
-    is_turnup = (
-        (close >= sma20 * 0.995 and sma20_slope_5d_pct > 0.05)
-        or (close >= sma20 * 1.01 and ema9 >= sma20 * 0.998 and ret_5d_pct >= 2.5 and sma20_slope_5d_pct >= -1.8)
-    )
-    is_early_knee = -18.0 <= dist_sma200_pct <= 32.0
-
     # David Ryan Section 12: Check for recent heavy bearish distribution bars vs volume dry-up turn-up
     vals_all = [b[4] * b[5] for b in raw_bars]
     prior_20_vals = sorted(vals_all[-26:-6] if len(vals_all) >= 26 else vals_all[:-5])
@@ -302,26 +337,42 @@ def compute_stock_metrics_from_raw(
     if med_20_val > 0 and len(raw_bars) >= 7:
         recent_start = max(1, len(raw_bars) - 6)
         dist_cnt = 0
-        min_recent_val = med_20_val
-        max_recent_val = max(vals_all[max(0, len(raw_bars) - 10):])
         for k in range(recent_start, len(raw_bars)):
             _, o_k, _h_k, _l_k, c_k, v_k = raw_bars[k]
             prev_c_k = raw_bars[k - 1][4]
             val_k = c_k * v_k
-            min_recent_val = min(min_recent_val, val_k)
             chg_k = (c_k / prev_c_k - 1.0) * 100.0 if prev_c_k > 0 else 0.0
             vol_ratio_k = val_k / med_20_val
-            vs_peak_ratio = val_k / max_recent_val if max_recent_val > 0 else 1.0
             mid_k = (o_k + c_k) * 0.5
-            if c_k < o_k and close < mid_k and vs_peak_ratio >= 0.70:
-                if (chg_k <= -3.5 and vol_ratio_k >= 1.40) or (chg_k <= -4.5 and vol_ratio_k >= 1.25):
+            if c_k < o_k and close < mid_k:
+                if (chg_k <= -3.5 and vol_ratio_k >= 1.35) or (chg_k <= -4.5 and vol_ratio_k >= 1.20):
                     has_distribution_day = True
                 elif chg_k <= -2.2 and vol_ratio_k >= 1.25:
                     dist_cnt += 1
         if dist_cnt >= 2:
             has_distribution_day = True
-        last_val = vals_all[-1] if vals_all[-1] >= med_20_val * 0.25 else vals_all[-2]
-        if min_recent_val <= max_recent_val * 0.55 and last_val >= min_recent_val * 1.15 and is_turnup:
+
+    # Turn-up Case A: Above rising 20MA without heavy institutional distribution
+    # Turn-up Case B: Golden-cross breakout above flattening 20MA (e.g. Orion 271560 bottom reversal)
+    is_turnup = (not has_distribution_day and change_1d_pct > -4.0) and (
+        (close >= sma20 * 0.995 and sma20_slope_5d_pct > 0.05)
+        or (close >= sma20 * 1.01 and ema9 >= sma20 * 0.998 and ret_5d_pct >= 2.5 and sma20_slope_5d_pct >= -1.8)
+    )
+    is_early_knee = -18.0 <= dist_sma200_pct <= 36.0
+
+    if med_20_val > 0 and len(raw_bars) >= 8:
+        pullback_vals = vals_all[max(1, len(raw_bars) - 6):-1]
+        min_pullback_val = min(pullback_vals) if pullback_vals else med_20_val
+        max_recent_val = max(vals_all[max(0, len(raw_bars) - 10):])
+        last_val = vals_all[-1]
+        # Volume dry-up turn-up strictly requires a bullish turn-up candle after prior volume contraction
+        if (
+            is_turnup
+            and closes[-1] >= opens[-1]
+            and change_1d_pct >= 0.0
+            and min_pullback_val <= max_recent_val * 0.55
+            and last_val >= min_pullback_val * 1.15
+        ):
             vol_dry_turnup = True
 
     # Momentum Masters (Minervini / Ryan / Zanger / Ritchie II) Daily & Weekly VCP Box Breakouts
@@ -656,27 +707,52 @@ def select_sector_picks(
     if not candidates or picks_per_sector <= 0:
         return []
 
+    def _is_stage2_or_reversal(c: StockBriefingMetrics) -> bool:
+        # Case 1: Stage 2 uptrend near/above 200MA with rising Daily 20MA & Weekly 9EMA
+        if c.dist_sma200_pct >= -1.0 and c.ema45_slope_5d_pct >= 0.0 and c.sma20_slope_5d_pct > 0.0:
+            return True
+        # Case 2: Turning up on both Daily 20MA & Weekly 9EMA in the early knee zone
+        if c.ema45_slope_5d_pct >= 0.30 and c.sma20_slope_5d_pct >= 0.30 and c.dist_sma200_pct >= -12.0:
+            return True
+        # Case 3: Verified undervalued institutional bottom-reversal breakout (e.g. Orion 271560)
+        if (
+            c.is_undervalued
+            and c.inst_buy_days_5d >= 4
+            and c.change_1d_pct >= 1.0
+            and c.ret_5d_pct >= 3.0
+            and c.close >= c.sma20 * 1.02
+        ):
+            return True
+        return False
+
+    def _has_meaningful_flow(c: StockBriefingMetrics) -> bool:
+        return c.net_5d_krw >= 1e8 or c.inst_5d_krw >= 1e8 or c.for_5d_krw >= 1e8
+
     # Strictly prefer stocks turning up in the early knee zone without institutional distribution bars
     viable = [
         c for c in candidates
         if c.is_turnup
         and not c.has_distribution_day
+        and c.change_1d_pct > -2.5
+        and _is_stage2_or_reversal(c)
         and c.rs_rating >= 30
         and c.dist_sma200_pct <= 36.0
-        and (c.net_5d_krw > 0 or c.inst_5d_krw > 0 or c.for_5d_krw > 0 or c.is_undervalued)
+        and (_has_meaningful_flow(c) or c.is_undervalued)
     ]
     if len(viable) < picks_per_sector:
         fallback = [
             c for c in candidates
             if c not in viable
             and not c.has_distribution_day
-            and c.close >= c.sma20 * 0.99
-            and c.sma20_slope_5d_pct >= -0.5
+            and c.change_1d_pct > -2.5
+            and _is_stage2_or_reversal(c)
+            and c.close >= c.sma20 * 0.995
             and c.dist_sma200_pct <= 38.0
+            and (_has_meaningful_flow(c) or c.is_undervalued)
         ]
         viable.extend(fallback)
     if not viable:
-        viable = list(candidates)
+        viable = [c for c in candidates if not c.has_distribution_day and c.change_1d_pct > -2.5] or list(candidates)
 
     # Slot 1: Best smart-money + trend leader
     by_flow = sorted(
@@ -684,6 +760,7 @@ def select_sector_picks(
         key=lambda x: (
             x.flow_score
             + (15.0 if x.is_turnup else 0.0)
+            + (10.0 if x.change_1d_pct >= 0.0 else 0.0)
             + (8.0 if 35 <= x.rs_rating <= 88 else 0.0)
             + x.value_score * 0.25
         ),
@@ -702,6 +779,7 @@ def select_sector_picks(
             + x.value_score * 0.70
             + x.flow_score * 0.45
             + (12.0 if x.is_turnup else 0.0)
+            + (10.0 if x.change_1d_pct >= 0.0 else 0.0)
             + (8.0 if 35 <= x.rs_rating <= 88 else 0.0)
         ),
         reverse=True,
@@ -797,7 +875,7 @@ def build_morning_briefing_from_metrics(
     elif univ_sma20_breadth >= 32.0 or univ_ema45_breadth >= 38.0:
         market_regime = "CHOP (순환매)"
         regime_desc = "지수 혼조 · 초입 주도섹터 선별 타격"
-    elif univ_sma20_breadth >= 20.0:
+    elif univ_sma20_breadth >= 14.0 or univ_ema45_breadth >= 25.0:
         market_regime = "CHOP (선별장)"
         regime_desc = "지수 압축 · 수급·저평가 주도주 집중"
     else:
@@ -829,16 +907,16 @@ def build_morning_briefing_from_metrics(
         )
         sm_breadth_pct = sm_cnt / n * 100.0
 
-        # Compute trend slope blending the active half and overall early-cycle pool
-        early_pool = [x for x in items if x.is_early_knee] or items
+        # Compute trend slope from at least top 4 early-cycle stocks so a 1-stock outlier cannot skew sector slope
+        early_pool = (
+            [x for x in items if x.is_early_knee and not x.has_distribution_day]
+            or [x for x in items if x.is_early_knee]
+            or items
+        )
         sorted_by_slope = sorted(early_pool, key=lambda x: x.sma20_slope_5d_pct, reverse=True)
-        top_half = sorted_by_slope[: max(3, min(6, (len(early_pool) + 1) // 2))]
-        top_sma20 = sum(x.sma20_slope_5d_pct for x in top_half) / len(top_half)
-        all_sma20 = sum(x.sma20_slope_5d_pct for x in early_pool) / len(early_pool)
-        top_ema45 = sum(x.ema45_slope_5d_pct for x in top_half) / len(top_half)
-        all_ema45 = sum(x.ema45_slope_5d_pct for x in early_pool) / len(early_pool)
-        avg_sma20_slp = top_sma20 * 0.55 + all_sma20 * 0.45
-        avg_ema45_slp = top_ema45 * 0.55 + all_ema45 * 0.45
+        top_half = sorted_by_slope[: max(4, min(6, (len(early_pool) + 1) // 2))]
+        avg_sma20_slp = sum(x.sma20_slope_5d_pct for x in top_half) / len(top_half)
+        avg_ema45_slp = sum(x.ema45_slope_5d_pct for x in top_half) / len(top_half)
         avg_dist200 = sum(x.dist_sma200_pct for x in items) / n
 
         for_5d = sum(x.for_5d_krw for x in items)
@@ -862,18 +940,23 @@ def build_morning_briefing_from_metrics(
             1 for x in items
             if x.is_turnup and x.is_early_knee and (x.net_5d_krw > 0 or x.inst_5d_krw > 0 or x.for_5d_krw > 0)
         )
+        dist_cnt_sec = sum(1 for x in items if x.has_distribution_day)
+        dist_penalty = (dist_cnt_sec / n) * 25.0
         overheat_penalty = max(0.0, (avg_dist200 - 25.0) * 1.2)
-        downtrend_penalty = 18.0 if (avg_sma20_slp < 0 and avg_ema45_slp < 0) else 0.0
+        downtrend_penalty = 18.0 if (avg_sma20_slp <= 0 or avg_ema45_slp < 0) else 0.0
+        low_breadth_penalty = 22.0 if (turnup_cnt < 2 or turnup_pct < 12.0) else 0.0
         early_score = (
-            early_pct * 0.40
-            + turnup_pct * 0.25
-            + min(10, early_sm_cnt) * 4.2
-            + sm_breadth_pct * 0.20
-            + avg_intensity * 1.1
-            + avg_sma20_slp * 2.5
-            + avg_ema45_slp * 2.0
+            early_pct * 0.45
+            + turnup_pct * 0.30
+            + min(10, early_sm_cnt) * 4.5
+            + sm_breadth_pct * 0.22
+            + avg_intensity * 1.2
+            + min(6.0, avg_sma20_slp) * 2.5
+            + min(5.0, avg_ema45_slp) * 2.0
             - overheat_penalty
             - downtrend_penalty
+            - dist_penalty
+            - low_breadth_penalty
         )
 
         sector_summaries.append(
@@ -1023,7 +1106,8 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
             url = html.escape(stock_url(pick.symbol), quote=True)
             name_esc = html.escape(pick.symbol.name)
             code_esc = html.escape(pick.symbol.code)
-            sec_short = html.escape(pick.sector.split("/")[0])
+            raw_sec_short = "소비재" if "소비재" in pick.sector else pick.sector.split("/")[0]
+            sec_short = html.escape(raw_sec_short)
             tag_esc = html.escape(pick.pick_tag)
             s20_arr = "↑" if pick.sma20_slope_5d_pct >= 0 else "↓"
             w9_arr = "↑" if pick.ema45_slope_5d_pct >= 0 else "↓"
@@ -1087,10 +1171,15 @@ class NaverMorningDataFetcher:
         with urllib.request.urlopen(req_chart, timeout=self.timeout) as resp:
             xml_text = resp.read().decode("euc-kr", errors="ignore")
         root = ET.fromstring(xml_text)
+        now_kst = datetime.now(KST)
+        today_str = now_kst.strftime("%Y%m%d")
+        is_before_market_close = now_kst.weekday() < 5 and (now_kst.hour, now_kst.minute) < (15, 30)
         raw_bars: list[tuple[str, float, float, float, float, float]] = []
         for item in root.findall(".//item"):
             parts = item.attrib.get("data", "").split("|")
             if len(parts) < 6:
+                continue
+            if is_before_market_close and parts[0] == today_str:
                 continue
             raw_bars.append((
                 parts[0],
@@ -1107,6 +1196,8 @@ class NaverMorningDataFetcher:
             trend_rows = json.loads(resp.read().decode("utf-8", errors="ignore"))
         if not isinstance(trend_rows, list):
             trend_rows = []
+        if is_before_market_close and trend_rows and str(trend_rows[0].get("bizdate", "")).startswith(today_str):
+            trend_rows = trend_rows[1:]
 
         return compute_stock_metrics_from_raw(symbol, raw_bars, trend_rows)
 

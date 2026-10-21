@@ -185,7 +185,26 @@ class MorningBriefingTests(unittest.TestCase):
             display_width = sum(2 if ord(ch) > 127 else 1 for ch in plain)
             self.assertLessEqual(display_width, 40, f"Line too wide for iPhone 16 Pro ({display_width}): {plain}")
 
+    def test_bearish_plunge_candle_is_never_marked_turnup_or_zero_distribution(self):
+        """Regression test: -4%~-6% red candle after a 1-day volume spike must be flagged as distribution and not turn-up."""
+        bars = self._make_bars(400_000.0, 440_000.0)
+        # Day -2: huge 2.6x spike (to test that vs_peak_ratio < 0.70 does not bypass distribution check)
+        bars[-2] = ("20261019", 415_000.0, 455_000.0, 412_000.0, 450_000.0, 260_000.0)
+        # Day -1: -6.0% bearish red candle on 1.8x median volume
+        bars[-1] = ("20261020", 448_000.0, 449_000.0, 420_000.0, 423_000.0, 180_000.0)
+        trends = [
+            {"bizdate": "20261020", "closePrice": "423,000", "foreignerPureBuyQuant": "-50,000", "organPureBuyQuant": "+60,000", "foreignerHoldRatio": "20.0%"}
+            for _ in range(5)
+        ]
+        m = compute_stock_metrics_from_raw(Symbol("006400", "삼성SDI", "KOSPI"), bars, trends, raw_sector="2차전지")
+        self.assertIsNotNone(m)
+        assert m is not None
+        self.assertTrue(m.has_distribution_day)
+        self.assertFalse(m.is_turnup)
+        self.assertFalse(m.vol_dry_turnup)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
