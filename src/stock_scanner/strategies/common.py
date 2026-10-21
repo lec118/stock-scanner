@@ -559,4 +559,97 @@ def detect_pre_surge_vdu_ohlcv(
     }
 
 
+def evaluate_intraday_30m_60m_vdu(
+    bars_30m: Sequence[tuple[str, float, float, float, float, float]],
+    bars_60m: Sequence[tuple[str, float, float, float, float, float]],
+) -> dict[str, Any]:
+    """Evaluate 30-minute (30m) and 1-hour (60m) micro-structure for a daily VDU candidate.
+
+    Checks:
+    1. 30m & 60m 9EMA / 20MA alignment & golden cross (Flitto D-1 stair-step turn-up).
+    2. Intraday Bullish vs Bearish 30m Volume Ratio over the latest session (last 14 bars).
+    3. Afternoon (last 6 bars of 30m = 3 hours) High-Tight Flag range compression (%).
+    4. Micro-pivot resistance (30m/60m 20MA) so entries never trigger below overhead intraday MAs.
+    """
+    if len(bars_30m) < 20 or len(bars_60m) < 20:
+        return {
+            "is_30m_aligned": False,
+            "is_60m_aligned": False,
+            "up_dn_30m_ratio": 1.0,
+            "pm_range_pct": 0.0,
+            "micro_pivot_price": 0.0,
+            "intraday_badge": "30m·1h 일봉기준 점검",
+            "intraday_score": 0.0,
+        }
+
+    o30 = [float(b[1]) for b in bars_30m]
+    h30 = [float(b[2]) for b in bars_30m]
+    l30 = [float(b[3]) for b in bars_30m]
+    c30 = [float(b[4]) for b in bars_30m]
+    v30 = [float(b[5]) for b in bars_30m]
+
+    c60 = [float(b[4]) for b in bars_60m]
+
+    e9_30_s = ema(c30, 9)
+    s20_30_s = sma(c30, 20)
+    e9_60_s = ema(c60, 9)
+    s20_60_s = sma(c60, 20)
+
+    c_last = c30[-1]
+    e9_30 = float(e9_30_s[-1]) if e9_30_s[-1] is not None else c_last
+    s20_30 = float(s20_30_s[-1]) if s20_30_s[-1] is not None else c_last
+    e9_60 = float(e9_60_s[-1]) if e9_60_s[-1] is not None else c60[-1]
+    s20_60 = float(s20_60_s[-1]) if s20_60_s[-1] is not None else c60[-1]
+
+    is_30m_aligned = bool(c_last >= e9_30 and e9_30 >= s20_30 * 0.998)
+    is_30m_turnup = bool(c_last >= e9_30 or c_last >= s20_30)
+    is_60m_aligned = bool(c60[-1] >= e9_60 and e9_60 >= s20_60 * 0.997)
+    is_60m_turnup = bool(c60[-1] >= e9_60 or c60[-1] >= s20_60 * 0.995)
+
+    start_14 = max(1, len(c30) - 14)
+    up_v = sum(v30[i] for i in range(start_14, len(c30)) if c30[i] >= o30[i] or c30[i] > c30[i - 1])
+    dn_v = sum(v30[i] for i in range(start_14, len(c30)) if c30[i] < o30[i] and c30[i] <= c30[i - 1]) or 1.0
+    up_dn_30m_ratio = round(min(9.9, up_v / dn_v), 2)
+
+    pm_high = max(h30[-6:])
+    pm_low = min(l30[-6:])
+    pm_range_pct = round((pm_high - pm_low) / pm_low * 100.0, 1) if pm_low > 0 else 0.0
+
+    # Micro-pivot incorporates overhead 30m/60m 20MA if within +3.5% of close
+    micro_candidates = [pm_high]
+    if c_last < s20_30 <= c_last * 1.035:
+        micro_candidates.append(s20_30)
+    if c_last < s20_60 <= c_last * 1.035:
+        micro_candidates.append(s20_60)
+    micro_pivot_price = round(max(micro_candidates), 0)
+
+    if is_30m_aligned and is_60m_aligned:
+        intraday_badge = f"30m·1h 정배열 · 양봉 {up_dn_30m_ratio:.1f}x"
+        base_score = 22.0
+    elif is_30m_aligned and is_60m_turnup:
+        intraday_badge = f"30m정배열·1h턴업 · 양봉{up_dn_30m_ratio:.1f}x"
+        base_score = 16.0
+    elif is_30m_turnup or is_60m_turnup:
+        intraday_badge = f"30m·1h 9EMA회복 · 오후{pm_range_pct:.1f}%"
+        base_score = 9.0
+    else:
+        intraday_badge = f"30m·1h 응축대기 · 오후{pm_range_pct:.1f}%"
+        base_score = -8.0 if up_dn_30m_ratio < 0.85 else 0.0
+
+    vol_bonus = min(8.0, max(0.0, (up_dn_30m_ratio - 1.0) * 5.0))
+    tight_bonus = 4.0 if pm_range_pct <= 1.8 else (2.0 if pm_range_pct <= 2.5 else 0.0)
+    intraday_score = round(base_score + vol_bonus + tight_bonus, 2)
+
+    return {
+        "is_30m_aligned": is_30m_aligned,
+        "is_60m_aligned": is_60m_aligned,
+        "up_dn_30m_ratio": up_dn_30m_ratio,
+        "pm_range_pct": pm_range_pct,
+        "micro_pivot_price": micro_pivot_price,
+        "intraday_badge": intraday_badge,
+        "intraday_score": intraday_score,
+    }
+
+
+
 

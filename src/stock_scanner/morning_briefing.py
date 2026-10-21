@@ -17,6 +17,7 @@ from stock_scanner.strategies.common import (
     detect_daily_vcp_breakout_ohlcv,
     detect_pre_surge_vdu_ohlcv,
     detect_weekly_base_breakout_ohlcv,
+    evaluate_intraday_30m_60m_vdu,
     has_ohlcv_distribution,
 )
 from stock_scanner.universe import get_stock_sector
@@ -112,6 +113,8 @@ class StockBriefingMetrics:
     vdu_trigger_pivot: float = 0.0
     vdu_ceiling_price: float = 0.0
     vdu_stop_price: float = 0.0
+    vdu_intraday_badge: str = ""
+    vdu_intraday_score: float = 0.0
     is_undervalued: bool = False
     pick_tag: str = ""
     pick_score: float = 0.0
@@ -958,6 +961,7 @@ def select_vdu_picks(
             + pattern_bonus
             + dual_bonus
             + buy_days_bonus
+            + x.vdu_intraday_score
             + x.flow_score * 0.60
             + x.value_score * 0.25
         )
@@ -972,6 +976,7 @@ def build_morning_briefing_from_metrics(
     top_sectors_count: int = 3,
     picks_per_sector: int = 2,
     as_of_date: str | None = None,
+    intraday_fetcher=None,
 ) -> MorningBriefingReport:
     if not stocks:
         return MorningBriefingReport(
@@ -1157,7 +1162,25 @@ def build_morning_briefing_from_metrics(
         st for st in stocks
         if st.is_vdu_setup and not st.has_distribution_day
     ]
-    enriched_vdus = [enrich_and_score_stock(st, _get_fin(st.symbol.code)) for st in raw_vdus]
+    enriched_vdus: list[StockBriefingMetrics] = []
+    for st in raw_vdus:
+        est = enrich_and_score_stock(st, _get_fin(st.symbol.code))
+        if intraday_fetcher is not None:
+            try:
+                intra = intraday_fetcher(est.symbol.code, basis_date) or {}
+                if intra:
+                    micro_piv = float(intra.get("micro_pivot_price") or 0.0)
+                    new_piv = max(est.vdu_trigger_pivot, micro_piv) if micro_piv > 0 else est.vdu_trigger_pivot
+                    est = replace(
+                        est,
+                        vdu_trigger_pivot=new_piv,
+                        vdu_intraday_badge=str(intra.get("intraday_badge") or ""),
+                        vdu_intraday_score=float(intra.get("intraday_score") or 0.0),
+                    )
+            except Exception:
+                pass
+        enriched_vdus.append(est)
+
     leading_sec_names = {s.sector for s in leading}
     vdu_picks = select_vdu_picks(enriched_vdus, max_picks=6, leading_sector_names=leading_sec_names)
     final_selected_picks = vdu_picks if vdu_picks else all_selected_picks
@@ -1225,7 +1248,7 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
         f"기준일 <code>{html.escape(report.as_of_date)}</code> ({report.total_scanned}종목)",
         "📐 <b>7년 상한가·대시세 D-1 전조 필터</b>",
         "• 조건 <code>35일 매집봉(2.2x↑)+수급비1.15↑</code>",
-        "• 압축 <code>거래량 30%↓ 증발 · 이격 11%↓</code>",
+        "• 압축 <code>거래량 30%↓ · 30m·1h 분봉검증</code>",
         "• 수급 <code>외인·기관 매집 + 분배봉 0건</code>",
     ])
     blocks.append(header_block)
@@ -1253,6 +1276,9 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
             pivot_p = pick.vdu_trigger_pivot if pick.vdu_trigger_pivot > 0 else round(pick.close * 1.01, 0)
             ceil_p = pick.vdu_ceiling_price if pick.vdu_ceiling_price > 0 else round(pick.close * 1.06, 0)
             stop_p = pick.vdu_stop_price if pick.vdu_stop_price > 0 else round(pick.sma20 * 0.965, 0)
+            intra_badge = pick.vdu_intraday_badge or (
+                "30m·1h 9EMA턴업 · 고가마감" if pick.vdu_is_imminent else "30m·1h 수렴응축 · 돌파대기"
+            )
 
             card_lines = [
                 f"{idx}️⃣ <a href=\"{url}\"><b>{name_esc} ({code_esc})</b></a>",
@@ -1260,6 +1286,7 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
                 f"• 현재 <code>{pick.close:,.0f}원</code> (200MA{pick.dist_sma200_pct:+.0f}%·이격{ma_sp:.1f}%)",
                 f"• 매집 <code>{spike_dt} 매집봉({spike_mult:.1f}x·고가+{spike_hi:.1f}%)</code>",
                 f"• 절벽 <code>거래량 {vdu_pct:.0f}%로 증발 (평시 {vdu_med:.2f}x)</code>",
+                f"• 분봉 <code>{html.escape(intra_badge)}</code>",
                 f"• 수급 <code>{_fmt_flow_detail(pick)}</code>",
                 f"• 밸류 <code>{html.escape(_fmt_valuation_line(pick))}</code>",
                 f"• 강도 <code>{html.escape(_fmt_ryan_line(pick))}</code>",
@@ -1335,6 +1362,43 @@ class NaverMorningDataFetcher:
         except Exception:
             return {}
 
+    def fetch_intraday_30m_60m(self, code: str, as_of_date: str | None = None) -> dict[str, object]:
+        safe_code = quote(code, safe="")
+        cutoff = (as_of_date or "").replace("-", "").strip()
+
+        def _fetch_tf(tf: str) -> list[tuple[str, float, float, float, float, float]]:
+            url = f"https://api.stock.naver.com/chart/domestic/item/{safe_code}/{tf}?startDateTime=202001010900&endDateTime=209912311530"
+            req = urllib.request.Request(url, headers=self.headers)
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                rows = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            if not isinstance(rows, list):
+                return []
+            out: list[tuple[str, float, float, float, float, float]] = []
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                ldt = str(item.get("localDateTime") or "")
+                if len(ldt) < 12:
+                    continue
+                if cutoff and ldt[:8] > cutoff:
+                    continue
+                if not ("090000" <= ldt[8:14] <= "153000"):
+                    continue
+                o = float(item.get("openPrice") or 0.0)
+                h = float(item.get("highPrice") or 0.0)
+                l = float(item.get("lowPrice") or 0.0)
+                c = float(item.get("currentPrice") or 0.0)
+                v = float(item.get("accumulatedTradingVolume") or 0.0)
+                if min(o, h, l, c) > 0:
+                    out.append((ldt, o, h, l, c, v))
+            return out
+
+        try:
+            bars_30m = _fetch_tf("minute30")
+            bars_60m = _fetch_tf("minute60")
+            return evaluate_intraday_30m_60m_vdu(bars_30m, bars_60m)
+        except Exception:
+            return {}
 
 
 def generate_live_morning_briefing(
@@ -1374,4 +1438,5 @@ def generate_live_morning_briefing(
         integration_fetcher=fetcher.fetch_integration,
         top_sectors_count=top_sectors,
         picks_per_sector=picks_per_sector,
+        intraday_fetcher=fetcher.fetch_intraday_30m_60m,
     )

@@ -183,12 +183,26 @@ class MorningBriefingTests(unittest.TestCase):
             for i in range(1, 5)
         ]
         all_stocks = [m] + [p for p in peers if p is not None]
-        report = build_morning_briefing_from_metrics(all_stocks, as_of_date="2026-10-20")
+        from stock_scanner.strategies.common import evaluate_intraday_30m_60m_vdu
+        fake_30m = [(f"20261020{9 + (i // 2):02d}{(i % 2) * 30:02d}00", 50_000.0 + i * 20, 50_100.0 + i * 20, 49_980.0 + i * 20, 50_080.0 + i * 20, 4_000.0) for i in range(24)]
+        fake_60m = [(f"20261020{9 + (i % 7):02d}0000", 50_000.0 + i * 20, 50_120.0 + i * 20, 49_980.0 + i * 20, 50_090.0 + i * 20, 8_000.0) for i in range(24)]
+        intra_eval = evaluate_intraday_30m_60m_vdu(fake_30m, fake_60m)
+        self.assertTrue(intra_eval["is_30m_aligned"])
+        self.assertTrue(intra_eval["is_60m_aligned"])
+
+        report = build_morning_briefing_from_metrics(
+            all_stocks,
+            as_of_date="2026-10-20",
+            intraday_fetcher=lambda _code, _dt: intra_eval,
+        )
         self.assertEqual(1, len(report.vdu_picks))
         self.assertEqual("096530", report.vdu_picks[0].symbol.code)
         msg = render_morning_briefing(report)
         self.assertIn("[08:50 폭풍전야(VDU) 포착]", msg)
         self.assertIn("10/07 매집봉", msg)
+        self.assertIn("• 분봉", msg)
+        self.assertIn("30m·1h 정배열", msg)
+        self.assertIn("• 타점", msg)
         for line in msg.splitlines():
             plain = re.sub(r"<[^>]+>", "", line).replace("&amp;", "&").replace("&gt;", ">").replace("&lt;", "<")
             display_width = sum(2 if ord(ch) > 127 else 1 for ch in plain)
