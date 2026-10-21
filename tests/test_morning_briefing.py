@@ -238,6 +238,37 @@ class MorningBriefingTests(unittest.TestCase):
         assert m is not None
         self.assertFalse(m.is_vdu_setup)
 
+    def test_krx_tick_rounding_never_crosses_input_and_reprice_caps_trigger(self):
+        from stock_scanner.strategies.common import VDU_SPIKE_LOOKBACK_DAYS, reprice_vdu_trigger, round_krx_tick
+        # 'up' must never land below the input, 'down' never above (old int-round-first bug)
+        self.assertEqual(15_710.0, round_krx_tick(15_700.4, "up"))
+        self.assertEqual(35_100.0, round_krx_tick(35_149.6, "down"))
+        self.assertEqual(15_700.0, round_krx_tick(15_700.0, "up"))
+        # Micro-pivot far above close is capped at close +2.0% (tick-rounded up)
+        trigger, risk, upside, rr = reprice_vdu_trigger(36_100.0, 36_850.0, 35_150.0, 40_450.0, 39_000.0)
+        self.assertEqual(36_850.0, trigger)
+        self.assertAlmostEqual((36_850.0 - 35_150.0) / 36_850.0 * 100.0, risk)
+        self.assertAlmostEqual(upside / risk, rr)
+        # Validated study window
+        self.assertEqual(35, VDU_SPIKE_LOOKBACK_DAYS)
+
+    def test_render_never_falls_back_to_ungated_sector_picks(self):
+        from stock_scanner.morning_briefing import MorningBriefingReport
+        bars = self._make_bars(50_000.0, 51_000.0)
+        m = compute_stock_metrics_from_raw(Symbol("096530", "씨젠", "KOSDAQ"), bars, [], raw_sector="제약")
+        assert m is not None
+        from dataclasses import replace as dc_replace
+        ungated = dc_replace(m, is_vdu_setup=True)
+        report = MorningBriefingReport(
+            as_of_date="2026-10-21", market_regime="", regime_desc="", total_scanned=1,
+            universe_sma20_breadth_pct=0.0, universe_ema45_breadth_pct=0.0,
+            universe_avg_sma20_slope_pct=0.0, universe_avg_ema45_slope_pct=0.0,
+            leading_sectors=[], lagging_sectors=[], selected_picks=[ungated], vdu_picks=[],
+        )
+        msg = render_morning_briefing(report)
+        self.assertIn("조건 부합 종목 없음", msg)
+        self.assertNotIn("씨젠", msg)
+
     def test_bearish_plunge_candle_is_never_marked_turnup_or_zero_distribution(self):
         """Regression test: -4%~-6% red candle after a 1-day volume spike must be flagged as distribution and not turn-up."""
         bars = self._make_bars(400_000.0, 440_000.0)

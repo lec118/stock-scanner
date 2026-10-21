@@ -14,16 +14,18 @@ from stock_scanner.indicators import ema, sma
 from stock_scanner.models import Symbol
 from stock_scanner.signals import stock_url
 from stock_scanner.strategies.common import (
+    VDU_MIN_RR,
+    VDU_MIN_UPSIDE_PCT,
     detect_daily_vcp_breakout_ohlcv,
     detect_pre_surge_vdu_ohlcv,
     detect_weekly_base_breakout_ohlcv,
     evaluate_intraday_30m_60m_vdu,
-    has_ohlcv_distribution,
-    round_krx_tick,
+    reprice_vdu_trigger,
 )
 from stock_scanner.universe import get_stock_sector
 
 KST = timezone(timedelta(hours=9), name="KST")
+_HTTP_WORKERS = 8  # bounded concurrency for per-symbol Naver requests (financials / intraday)
 
 # Core sector bellwethers to ensure key leading-sector mid/large caps are always covered
 MORNING_EXTRA_BELLWETHERS: tuple[tuple[str, str, str, str], ...] = (
@@ -164,6 +166,28 @@ class MorningBriefingReport:
     selected_picks: list[StockBriefingMetrics]
     breakout_picks: list[StockBriefingMetrics] = field(default_factory=list)
     vdu_picks: list[StockBriefingMetrics] = field(default_factory=list)
+
+
+# detect_pre_surge_vdu_ohlcv() output key -> StockBriefingMetrics field
+_VDU_FIELD_MAP: tuple[tuple[str, str], ...] = (
+    ("spike_date", "vdu_spike_date"),
+    ("spike_mult", "vdu_spike_mult"),
+    ("spike_high_pct", "vdu_spike_high_pct"),
+    ("spike_count", "vdu_spike_count"),
+    ("up_down_vol_ratio", "vdu_up_down_ratio"),
+    ("vdu_vs_spike_pct", "vdu_vs_spike_pct"),
+    ("vdu_vs_med_ratio", "vdu_vs_med_ratio"),
+    ("ma_spread_pct", "vdu_ma_spread_pct"),
+    ("has_pocket_pivot", "vdu_has_pocket_pivot"),
+    ("has_nr7", "vdu_has_nr7"),
+    ("is_imminent_turnup", "vdu_is_imminent"),
+    ("trigger_pivot_price", "vdu_trigger_pivot"),
+    ("overhead_ceiling_price", "vdu_ceiling_price"),
+    ("stop_price", "vdu_stop_price"),
+    ("risk_pct", "vdu_risk_pct"),
+    ("upside_to_ceiling_pct", "vdu_upside_pct"),
+    ("rr_ratio", "vdu_rr_ratio"),
+)
 
 
 
@@ -456,6 +480,7 @@ def compute_stock_metrics_from_raw(
 
     # 2020~2026 7-Year Limit-Up Precursor: "폭풍전야" (Pre-Accumulation Test Spike + VDU + MA Compression)
     vdu_det = detect_pre_surge_vdu_ohlcv(
+        dates=dates,
         opens=opens,
         highs=highs,
         lows=lows,
@@ -467,27 +492,9 @@ def compute_stock_metrics_from_raw(
         ema45_last=ema45,
         ema45_prev5=ema45_prev5,
         sma200_last=sma200,
-        sma200_prev20=sma200_prev20,
-        dates=dates,
     )
     is_vdu_setup = vdu_det is not None and not has_distribution_day
-    vdu_spike_date = str(vdu_det["spike_date"]) if vdu_det else ""
-    vdu_spike_mult = float(vdu_det["spike_mult"]) if vdu_det else 0.0
-    vdu_spike_high_pct = float(vdu_det["spike_high_pct"]) if vdu_det else 0.0
-    vdu_spike_count = int(vdu_det.get("spike_count", 1)) if vdu_det else 1
-    vdu_up_down_ratio = float(vdu_det.get("up_down_vol_ratio", 1.0)) if vdu_det else 1.0
-    vdu_vs_spike_pct = float(vdu_det["vdu_vs_spike_pct"]) if vdu_det else 0.0
-    vdu_vs_med_ratio = float(vdu_det["vdu_vs_med_ratio"]) if vdu_det else 0.0
-    vdu_ma_spread_pct = float(vdu_det["ma_spread_pct"]) if vdu_det else 0.0
-    vdu_has_pocket_pivot = bool(vdu_det["has_pocket_pivot"]) if vdu_det else False
-    vdu_has_nr7 = bool(vdu_det["has_nr7"]) if vdu_det else False
-    vdu_is_imminent = bool(vdu_det.get("is_imminent_turnup", False)) if vdu_det else False
-    vdu_trigger_pivot = float(vdu_det.get("trigger_pivot_price", round_krx_tick(close * 1.01, "up"))) if vdu_det else round_krx_tick(close * 1.01, "up")
-    vdu_ceiling_price = float(vdu_det.get("overhead_ceiling_price", round_krx_tick(close * 1.08, "nearest"))) if vdu_det else round_krx_tick(close * 1.08, "nearest")
-    vdu_stop_price = float(vdu_det["stop_price"]) if vdu_det else round_krx_tick(sma20 * 0.965, "down")
-    vdu_risk_pct = float(vdu_det.get("risk_pct", 4.0)) if vdu_det else 4.0
-    vdu_upside_pct = float(vdu_det.get("upside_to_ceiling_pct", 8.0)) if vdu_det else 8.0
-    vdu_rr_ratio = float(vdu_det.get("rr_ratio", 2.0)) if vdu_det else 2.0
+    vdu_fields = {field_name: vdu_det[key] for key, field_name in _VDU_FIELD_MAP} if vdu_det else {}
 
     valid_trends = [
         r for r in trend_rows
@@ -584,23 +591,7 @@ def compute_stock_metrics_from_raw(
         breakout_vol_ratio=breakout_vol_ratio,
         breakout_base_desc=breakout_base_desc,
         is_vdu_setup=is_vdu_setup,
-        vdu_spike_date=vdu_spike_date,
-        vdu_spike_mult=vdu_spike_mult,
-        vdu_spike_high_pct=vdu_spike_high_pct,
-        vdu_spike_count=vdu_spike_count,
-        vdu_up_down_ratio=vdu_up_down_ratio,
-        vdu_vs_spike_pct=vdu_vs_spike_pct,
-        vdu_vs_med_ratio=vdu_vs_med_ratio,
-        vdu_ma_spread_pct=vdu_ma_spread_pct,
-        vdu_has_pocket_pivot=vdu_has_pocket_pivot,
-        vdu_has_nr7=vdu_has_nr7,
-        vdu_is_imminent=vdu_is_imminent,
-        vdu_trigger_pivot=vdu_trigger_pivot,
-        vdu_ceiling_price=vdu_ceiling_price,
-        vdu_stop_price=vdu_stop_price,
-        vdu_risk_pct=vdu_risk_pct,
-        vdu_upside_pct=vdu_upside_pct,
-        vdu_rr_ratio=vdu_rr_ratio,
+        **vdu_fields,
         for_5d_krw=for_5d_krw,
         inst_5d_krw=inst_5d_krw,
         net_5d_krw=net_5d_krw,
@@ -936,8 +927,8 @@ def select_vdu_picks(
         if s.is_vdu_setup
         and not s.has_distribution_day
         and s.vdu_intraday_score >= 0.0
-        and s.vdu_rr_ratio >= 1.8
-        and s.vdu_upside_pct >= 6.5
+        and s.vdu_rr_ratio >= VDU_MIN_RR
+        and s.vdu_upside_pct >= VDU_MIN_UPSIDE_PCT
         and s.net_5d_krw >= 1.5e8
         and (
             s.net_buy_days_5d >= 3
@@ -1185,69 +1176,40 @@ def build_morning_briefing_from_metrics(
     leading = sector_summaries[:top_sectors_count]
     lagging = list(reversed(sector_summaries[-2:])) if len(sector_summaries) > top_sectors_count else []
 
-    fin_cache: dict[str, dict[str, float | None]] = {}
-
-    def _get_fin(code: str) -> dict[str, float | None]:
-        if code not in fin_cache:
-            fin_cache[code] = (integration_fetcher(code) or {}) if integration_fetcher else {}
-        return fin_cache[code]
-
-    enriched_leading: list[SectorBriefingSummary] = []
-    all_selected_picks: list[StockBriefingMetrics] = []
-
-    for sec_summary in leading:
-        sec_stocks = by_sector.get(sec_summary.sector, [])
-        enriched_stocks = [enrich_and_score_stock(st, _get_fin(st.symbol.code)) for st in sec_stocks]
-        picks = select_sector_picks(enriched_stocks, picks_per_sector=picks_per_sector)
-        enriched_leading.append(replace(sec_summary, top_picks=picks))
-        all_selected_picks.extend(picks)
-
+    leading_stocks = [st for sec in leading for st in by_sector.get(sec.sector, [])]
     raw_breakouts = [
         st for st in stocks
         if (st.is_daily_breakout or st.is_weekly_breakout) and not st.has_distribution_day
     ]
-    enriched_breakouts = [enrich_and_score_stock(st, _get_fin(st.symbol.code)) for st in raw_breakouts]
-    breakout_picks = select_breakout_picks(enriched_breakouts, max_picks=4)
+    raw_vdus = [st for st in stocks if st.is_vdu_setup and not st.has_distribution_day]
 
-    raw_vdus = [
-        st for st in stocks
-        if st.is_vdu_setup and not st.has_distribution_day
-    ]
-    enriched_vdus: list[StockBriefingMetrics] = []
-    for st in raw_vdus:
-        est = enrich_and_score_stock(st, _get_fin(st.symbol.code))
-        if intraday_fetcher is not None:
-            try:
-                intra = intraday_fetcher(est.symbol.code, basis_date) or {}
-                if intra:
-                    micro_piv = float(intra.get("micro_pivot_price") or 0.0)
-                    # Cap micro-pivot within +2.0% of close so intraday wicks never create a high chase trigger
-                    if micro_piv > 0:
-                        new_piv = round_krx_tick(
-                            min(max(est.vdu_trigger_pivot, micro_piv), est.close * 1.020),
-                            direction="up",
-                        )
-                    else:
-                        new_piv = est.vdu_trigger_pivot
-                    new_risk = (new_piv - est.vdu_stop_price) / new_piv * 100.0 if new_piv > 0 else est.vdu_risk_pct
-                    new_upside = (est.vdu_ceiling_price / new_piv - 1.0) * 100.0 if new_piv > 0 else est.vdu_upside_pct
-                    new_rr = round(new_upside / new_risk, 2) if new_risk > 0 else 0.0
-                    est = replace(
-                        est,
-                        vdu_trigger_pivot=new_piv,
-                        vdu_risk_pct=round(new_risk, 1),
-                        vdu_upside_pct=round(new_upside, 1),
-                        vdu_rr_ratio=new_rr,
-                        vdu_intraday_badge=str(intra.get("intraday_badge") or ""),
-                        vdu_intraday_score=float(intra.get("intraday_score") or 0.0),
-                    )
-            except Exception:
-                pass
-        enriched_vdus.append(est)
+    # Prefetch /integration financials concurrently (one HTTP round-trip per code, not serialized).
+    fin_cache: dict[str, dict[str, float | None]] = {}
+    if integration_fetcher is not None:
+        codes = sorted({st.symbol.code for st in (*leading_stocks, *raw_breakouts, *raw_vdus)})
+        with ThreadPoolExecutor(max_workers=_HTTP_WORKERS) as pool:
+            fin_cache = {code: fin or {} for code, fin in zip(codes, pool.map(integration_fetcher, codes))}
+
+    def _enrich(st: StockBriefingMetrics) -> StockBriefingMetrics:
+        return enrich_and_score_stock(st, fin_cache.get(st.symbol.code, {}))
+
+    enriched_leading: list[SectorBriefingSummary] = []
+    all_selected_picks: list[StockBriefingMetrics] = []
+    for sec_summary in leading:
+        enriched_stocks = [_enrich(st) for st in by_sector.get(sec_summary.sector, [])]
+        picks = select_sector_picks(enriched_stocks, picks_per_sector=picks_per_sector)
+        enriched_leading.append(replace(sec_summary, top_picks=picks))
+        all_selected_picks.extend(picks)
+
+    breakout_picks = select_breakout_picks([_enrich(st) for st in raw_breakouts], max_picks=4)
+
+    with ThreadPoolExecutor(max_workers=_HTTP_WORKERS) as pool:
+        enriched_vdus = list(pool.map(
+            lambda st: _apply_intraday_check(_enrich(st), intraday_fetcher, basis_date), raw_vdus,
+        ))
 
     leading_sec_names = {s.sector for s in leading}
     vdu_picks = select_vdu_picks(enriched_vdus, max_picks=6, leading_sector_names=leading_sec_names)
-    final_selected_picks = vdu_picks if vdu_picks else all_selected_picks
 
     return MorningBriefingReport(
         as_of_date=basis_date,
@@ -1260,9 +1222,39 @@ def build_morning_briefing_from_metrics(
         universe_avg_ema45_slope_pct=univ_ema45_slope,
         leading_sectors=enriched_leading,
         lagging_sectors=lagging,
-        selected_picks=final_selected_picks,
+        selected_picks=all_selected_picks,
         breakout_picks=breakout_picks,
         vdu_picks=vdu_picks,
+    )
+
+
+def _apply_intraday_check(
+    stock: StockBriefingMetrics, intraday_fetcher, basis_date: str,
+) -> StockBriefingMetrics:
+    """Refine trigger & R/R with 30m·1h micro-structure. A data-source failure keeps the daily setup as-is."""
+    if intraday_fetcher is None:
+        return stock
+    try:
+        intra = intraday_fetcher(stock.symbol.code, basis_date) or {}
+    except Exception:
+        return stock
+    if not intra:
+        return stock
+    trigger, risk, upside, rr = reprice_vdu_trigger(
+        stock.close,
+        stock.vdu_trigger_pivot,
+        stock.vdu_stop_price,
+        stock.vdu_ceiling_price,
+        float(intra.get("micro_pivot_price") or 0.0),
+    )
+    return replace(
+        stock,
+        vdu_trigger_pivot=trigger,
+        vdu_risk_pct=round(risk, 1),
+        vdu_upside_pct=round(upside, 1),
+        vdu_rr_ratio=round(rr, 2),
+        vdu_intraday_badge=str(intra.get("intraday_badge") or ""),
+        vdu_intraday_score=float(intra.get("intraday_score") or 0.0),
     )
 
 
@@ -1303,6 +1295,30 @@ def _fmt_ryan_line(pick: StockBriefingMetrics) -> str:
     return f"RS {pick.rs_rating} · {dist_str} 확인"
 
 
+def _render_vdu_card(idx: int, pick: StockBriefingMetrics) -> str:
+    url = html.escape(stock_url(pick.symbol), quote=True)
+    raw_sec_short = "소비재" if "소비재" in pick.sector else pick.sector.split("/")[0]
+    spike_dt = pick.vdu_spike_date
+    if len(spike_dt) == 8 and spike_dt.isdigit():
+        spike_dt = f"{spike_dt[4:6]}/{spike_dt[6:]}"
+    elif not spike_dt:
+        spike_dt = "최근"
+    intra_badge = pick.vdu_intraday_badge or "데이터 미수신 · 일봉기준 판단"
+    return "\n".join([
+        f"{idx}️⃣ <a href=\"{url}\"><b>{html.escape(pick.symbol.name)} ({html.escape(pick.symbol.code)})</b></a>",
+        f"• 분류 <code>{html.escape(raw_sec_short)} · {html.escape(pick.pick_tag or pick.flow_badge)}</code>",
+        f"• 현재 <code>{pick.close:,.0f}원</code> (200MA{pick.dist_sma200_pct:+.0f}%·이격{pick.vdu_ma_spread_pct:.1f}%)",
+        f"• 매집 <code>{spike_dt} 매집봉({pick.vdu_spike_mult:.1f}x·고가+{pick.vdu_spike_high_pct:.1f}%)</code>",
+        f"• 절벽 <code>거래량 {pick.vdu_vs_spike_pct:.0f}%로 증발 (평시 {pick.vdu_vs_med_ratio:.2f}x)</code>",
+        f"• 분봉 <code>{html.escape(intra_badge)}</code>",
+        f"• 수급 <code>{_fmt_flow_detail(pick)}</code>",
+        f"• 밸류 <code>{html.escape(_fmt_valuation_line(pick))}</code>",
+        f"• 강도 <code>{html.escape(_fmt_ryan_line(pick))}</code>",
+        f"• 타점 <code>돌파 {pick.vdu_trigger_pivot:,.0f}원 · 전고 {pick.vdu_ceiling_price:,.0f}원</code>",
+        f"• 손절 <code>{pick.vdu_stop_price:,.0f}원 (-{pick.vdu_risk_pct:.1f}%·손익비 {pick.vdu_rr_ratio:.1f}R)</code>",
+    ])
+
+
 def render_morning_briefing(report: MorningBriefingReport) -> str:
     """Render ONLY the '폭풍전야 (Pre-Surge VDU)' Briefing optimized for iPhone 16 Pro (<= 40 display chars/line)."""
     blocks: list[str] = []
@@ -1311,55 +1327,14 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
         "💣 <b>[08:50 폭풍전야(VDU) 포착]</b>",
         f"기준일 <code>{html.escape(report.as_of_date)}</code> ({report.total_scanned}종목)",
         "📐 <b>7년 상한가·대시세 D-1 전조 필터</b>",
-        "• 조건 <code>25일 매집봉(2.2x↑)+수급비1.15↑</code>",
+        "• 조건 <code>35일 매집봉(2.2x↑)+수급비1.15↑</code>",
         "• 압축 <code>거래량 28%↓ · 30m·1h 분봉검증</code>",
         "• 타점 <code>호가정밀 돌파 · 손익비 1.8R↑</code>",
     ])
     blocks.append(header_block)
 
-    picks = report.vdu_picks if report.vdu_picks else [p for p in report.selected_picks if p.is_vdu_setup]
-    if picks:
-        for idx, pick in enumerate(picks, 1):
-            url = html.escape(stock_url(pick.symbol), quote=True)
-            name_esc = html.escape(pick.symbol.name)
-            code_esc = html.escape(pick.symbol.code)
-            raw_sec_short = "소비재" if "소비재" in pick.sector else pick.sector.split("/")[0]
-            sec_short = html.escape(raw_sec_short)
-            tag_esc = html.escape(pick.pick_tag or pick.flow_badge)
-
-            spike_dt = pick.vdu_spike_date
-            if len(spike_dt) == 8 and spike_dt.isdigit():
-                spike_dt = f"{spike_dt[4:6]}/{spike_dt[6:]}"
-            elif not spike_dt:
-                spike_dt = "최근"
-            spike_mult = pick.vdu_spike_mult if pick.vdu_spike_mult > 0 else 2.5
-            spike_hi = pick.vdu_spike_high_pct if pick.vdu_spike_high_pct > 0 else 6.0
-            vdu_pct = pick.vdu_vs_spike_pct if pick.vdu_vs_spike_pct > 0 else 25.0
-            vdu_med = pick.vdu_vs_med_ratio if pick.vdu_vs_med_ratio > 0 else 0.65
-            ma_sp = pick.vdu_ma_spread_pct if pick.vdu_ma_spread_pct > 0 else 5.0
-            pivot_p = pick.vdu_trigger_pivot if pick.vdu_trigger_pivot > 0 else round_krx_tick(pick.close * 1.01, "up")
-            ceil_p = pick.vdu_ceiling_price if pick.vdu_ceiling_price > 0 else round_krx_tick(pick.close * 1.08, "nearest")
-            stop_p = pick.vdu_stop_price if pick.vdu_stop_price > 0 else round_krx_tick(pick.sma20 * 0.965, "down")
-            rr_val = pick.vdu_rr_ratio if pick.vdu_rr_ratio > 0 else 2.0
-            risk_val = pick.vdu_risk_pct if pick.vdu_risk_pct > 0 else 4.0
-            intra_badge = pick.vdu_intraday_badge or (
-                "30m·1h 9EMA턴업 · 고가마감" if pick.vdu_is_imminent else "30m·1h 수렴응축 · 돌파대기"
-            )
-
-            card_lines = [
-                f"{idx}️⃣ <a href=\"{url}\"><b>{name_esc} ({code_esc})</b></a>",
-                f"• 분류 <code>{sec_short} · {tag_esc}</code>",
-                f"• 현재 <code>{pick.close:,.0f}원</code> (200MA{pick.dist_sma200_pct:+.0f}%·이격{ma_sp:.1f}%)",
-                f"• 매집 <code>{spike_dt} 매집봉({spike_mult:.1f}x·고가+{spike_hi:.1f}%)</code>",
-                f"• 절벽 <code>거래량 {vdu_pct:.0f}%로 증발 (평시 {vdu_med:.2f}x)</code>",
-                f"• 분봉 <code>{html.escape(intra_badge)}</code>",
-                f"• 수급 <code>{_fmt_flow_detail(pick)}</code>",
-                f"• 밸류 <code>{html.escape(_fmt_valuation_line(pick))}</code>",
-                f"• 강도 <code>{html.escape(_fmt_ryan_line(pick))}</code>",
-                f"• 타점 <code>돌파 {pivot_p:,.0f}원 · 전고 {ceil_p:,.0f}원</code>",
-                f"• 손절 <code>{stop_p:,.0f}원 (-{risk_val:.1f}%·손익비 {rr_val:.1f}R)</code>",
-            ]
-            blocks.append("\n".join(card_lines))
+    if report.vdu_picks:
+        blocks.extend(_render_vdu_card(idx, pick) for idx, pick in enumerate(report.vdu_picks, 1))
     else:
         blocks.append("• 금일 폭풍전야(VDU) 조건 부합 종목 없음")
 
@@ -1376,16 +1351,26 @@ def render_morning_briefing(report: MorningBriefingReport) -> str:
 
 
 class NaverMorningDataFetcher:
+    INTRADAY_LOOKBACK_DAYS = 21  # calendar days of 30m/60m bars requested (>= 20 bars of 60m)
+
     def __init__(self, timeout: float = 8.0, user_agent: str = "Mozilla/5.0 KRXStockScanner/0.1") -> None:
         self.timeout = timeout
         self.headers = {"User-Agent": user_agent}
 
+    def _get(self, url: str, encoding: str = "utf-8") -> str:
+        req = urllib.request.Request(url, headers=self.headers)
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return resp.read().decode(encoding, errors="ignore")
+
+    def _get_json(self, url: str) -> object:
+        return json.loads(self._get(url))
+
     def fetch_raw_bars_and_trend(self, symbol: Symbol) -> StockBriefingMetrics | None:
         safe_code = quote(symbol.code, safe="")
-        url_chart = f"https://fchart.stock.naver.com/sise.nhn?symbol={safe_code}&timeframe=day&count=220&requestType=0"
-        req_chart = urllib.request.Request(url_chart, headers=self.headers)
-        with urllib.request.urlopen(req_chart, timeout=self.timeout) as resp:
-            xml_text = resp.read().decode("euc-kr", errors="ignore")
+        xml_text = self._get(
+            f"https://fchart.stock.naver.com/sise.nhn?symbol={safe_code}&timeframe=day&count=220&requestType=0",
+            encoding="euc-kr",
+        )
         root = ET.fromstring(xml_text)
         now_kst = datetime.now(KST)
         today_str = now_kst.strftime("%Y%m%d")
@@ -1397,19 +1382,9 @@ class NaverMorningDataFetcher:
                 continue
             if is_before_market_close and parts[0] == today_str:
                 continue
-            raw_bars.append((
-                parts[0],
-                float(parts[1]),
-                float(parts[2]),
-                float(parts[3]),
-                float(parts[4]),
-                float(parts[5]),
-            ))
+            raw_bars.append((parts[0], *(float(x) for x in parts[1:6])))
 
-        url_trend = f"https://m.stock.naver.com/api/stock/{safe_code}/trend?pageSize=20"
-        req_trend = urllib.request.Request(url_trend, headers=self.headers)
-        with urllib.request.urlopen(req_trend, timeout=self.timeout) as resp:
-            trend_rows = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        trend_rows = self._get_json(f"https://m.stock.naver.com/api/stock/{safe_code}/trend?pageSize=20")
         if not isinstance(trend_rows, list):
             trend_rows = []
         if is_before_market_close and trend_rows and str(trend_rows[0].get("bizdate", "")).startswith(today_str):
@@ -1418,25 +1393,27 @@ class NaverMorningDataFetcher:
         return compute_stock_metrics_from_raw(symbol, raw_bars, trend_rows)
 
     def fetch_integration(self, code: str) -> dict[str, float | None]:
-        safe_code = quote(code, safe="")
-        url = f"https://m.stock.naver.com/api/stock/{safe_code}/integration"
-        req = urllib.request.Request(url, headers=self.headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            return parse_integration_payload(payload)
+            payload = self._get_json(f"https://m.stock.naver.com/api/stock/{quote(code, safe='')}/integration")
+            return parse_integration_payload(payload) if isinstance(payload, dict) else {}
         except Exception:
             return {}
 
     def fetch_intraday_30m_60m(self, code: str, as_of_date: str | None = None) -> dict[str, object]:
         safe_code = quote(code, safe="")
         cutoff = (as_of_date or "").replace("-", "").strip()
+        try:
+            end_day = datetime.strptime(cutoff, "%Y%m%d") if cutoff else datetime.now(KST).replace(tzinfo=None)
+        except ValueError:
+            return {}
+        start_dt = (end_day - timedelta(days=self.INTRADAY_LOOKBACK_DAYS)).strftime("%Y%m%d0900")
+        end_dt = end_day.strftime("%Y%m%d1530")
 
         def _fetch_tf(tf: str) -> list[tuple[str, float, float, float, float, float]]:
-            url = f"https://api.stock.naver.com/chart/domestic/item/{safe_code}/{tf}?startDateTime=202001010900&endDateTime=209912311530"
-            req = urllib.request.Request(url, headers=self.headers)
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                rows = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            rows = self._get_json(
+                f"https://api.stock.naver.com/chart/domestic/item/{safe_code}/{tf}"
+                f"?startDateTime={start_dt}&endDateTime={end_dt}"
+            )
             if not isinstance(rows, list):
                 return []
             out: list[tuple[str, float, float, float, float, float]] = []

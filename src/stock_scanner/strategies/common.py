@@ -358,34 +358,69 @@ def detect_weekly_base_breakout_ohlcv(
     return None
 
 
+# 폭풍전야(VDU) model constants shared by the detector, intraday re-pricing and pick selection.
+# Values match the 2020~2026 validated study (scratch/rigorous_vdu_trigger_study.py).
+VDU_SPIKE_LOOKBACK_DAYS = 35
+VDU_MIN_UPSIDE_PCT = 6.5
+VDU_MIN_RR = 1.8
+VDU_MAX_TRIGGER_MULT = 1.020  # entry trigger is never placed above close +2.0% (no chasing)
+
+_KRX_TICKS: tuple[tuple[float, int], ...] = (
+    (2_000, 1), (5_000, 5), (20_000, 10), (50_000, 50), (200_000, 100), (500_000, 500),
+)
+
+
+def krx_tick_size(price: float) -> int:
+    """Official KRX order tick size (호가단위) for a KRW stock price."""
+    for upper, tick in _KRX_TICKS:
+        if price < upper:
+            return tick
+    return 1000
+
+
 def round_krx_tick(price: float, direction: str = "nearest") -> float:
-    """Round a KRW stock price to its official KRX order tick size (호가단위)."""
+    """Round a KRW stock price to a valid KRX tick: 'up' never below, 'down' never above the input."""
     if price <= 0:
         return 0.0
     p = float(price)
-    if p < 2000:
-        tick = 1
-    elif p < 5000:
-        tick = 5
-    elif p < 20000:
-        tick = 10
-    elif p < 50000:
-        tick = 50
-    elif p < 200000:
-        tick = 100
-    elif p < 500000:
-        tick = 500
-    else:
-        tick = 1000
-
+    tick = krx_tick_size(p)
+    units = p / tick
     if direction == "up":
-        return float(((int(round(p)) + tick - 1) // tick) * tick)
+        return float(math.ceil(units - 1e-9) * tick)
     if direction == "down":
-        return float((int(round(p)) // tick) * tick)
-    return float(int(round(p / tick)) * tick)
+        return float(math.floor(units + 1e-9) * tick)
+    return float(math.floor(units + 0.5) * tick)
+
+
+def vdu_risk_reward(trigger: float, stop: float, ceiling: float) -> tuple[float, float, float]:
+    """Return (risk %, upside % to ceiling, reward/risk ratio) measured from the entry trigger."""
+    if trigger <= 0:
+        return 0.0, 0.0, 0.0
+    risk_pct = (trigger - stop) / trigger * 100.0
+    upside_pct = (ceiling / trigger - 1.0) * 100.0
+    rr = upside_pct / risk_pct if risk_pct > 0 else 0.0
+    return risk_pct, upside_pct, rr
+
+
+def reprice_vdu_trigger(
+    close: float, trigger: float, stop: float, ceiling: float, micro_pivot: float,
+) -> tuple[float, float, float, float]:
+    """Raise the daily trigger to a 30m/1h micro-pivot (capped at close +2.0%) and recompute R/R.
+
+    Returns (trigger, risk %, upside %, reward/risk) — unrounded percentages, tick-accurate trigger.
+    """
+    if micro_pivot > 0:
+        trigger = round_krx_tick(min(max(trigger, micro_pivot), close * VDU_MAX_TRIGGER_MULT), direction="up")
+    return (trigger, *vdu_risk_reward(trigger, stop, ceiling))
+
+
+def _upper_wick(o: float, h: float, l: float, c: float) -> float | None:
+    rng = h - l
+    return (h - max(o, c)) / rng if rng > 0 else None
 
 
 def detect_pre_surge_vdu_ohlcv(
+    *,
     dates: Sequence[str] | None = None,
     opens: Sequence[float] = (),
     highs: Sequence[float] = (),
@@ -398,8 +433,6 @@ def detect_pre_surge_vdu_ohlcv(
     ema45_last: float | None = None,
     ema45_prev5: float | None = None,
     sma200_last: float | None = None,
-    sma200_prev20: float | None = None,
-    *,
     max_ma_spread_pct: float = 8.5,
     min_spike_vol_mult: float = 2.2,
     max_vdu_vs_spike: float = 0.28,
@@ -491,14 +524,13 @@ def detect_pre_surge_vdu_ohlcv(
 
     best_mult = 0.0
     best_date = ""
-    best_ret_pct = 0.0
     best_high_pct = 0.0
     spike_vol = 0.0
     spike_idx = -1
     spike_count = 0
     has_pocket_pivot = False
 
-    start_k = max(10, n - 25)
+    start_k = max(10, n - VDU_SPIKE_LOOKBACK_DAYS)
     for k in range(start_k, n - 1):
         vm = float(vols[k]) / med_vol_40
         prev_ck = float(closes[k - 1])
@@ -516,7 +548,6 @@ def detect_pre_surge_vdu_ohlcv(
             if vm > best_mult:
                 best_mult = vm
                 best_date = str(dates[k]) if dates is not None and k < len(dates) else ""
-                best_ret_pct = ret_k
                 best_high_pct = high_k
                 spike_vol = float(vols[k])
                 spike_idx = k
@@ -547,12 +578,11 @@ def detect_pre_surge_vdu_ohlcv(
         if best_mult < 3.0 or vdu_vs_spike > 0.16 or last_vs_med > 0.80:
             return None
 
-    uw_list: list[float] = []
-    for j in range(max(0, n - 5), n):
-        rng_j = float(highs[j] - lows[j])
-        if rng_j > 0:
-            uw_list.append((float(highs[j]) - max(float(opens[j]), float(closes[j]))) / rng_j)
-    if uw_list and (fmean(uw_list) >= 0.34 or sum(1 for u in uw_list if u >= 0.35) >= 3):
+    wicks = [
+        w for j in range(max(0, n - 5), n)
+        if (w := _upper_wick(float(opens[j]), float(highs[j]), float(lows[j]), float(closes[j]))) is not None
+    ]
+    if wicks and (fmean(wicks) >= 0.34 or sum(1 for w in wicks if w >= 0.35) >= 3):
         return None
 
     chg_1d_pct = (c / float(closes[-2]) - 1.0) * 100.0 if closes[-2] > 0 else 0.0
@@ -566,33 +596,25 @@ def detect_pre_surge_vdu_ohlcv(
         c * 1.008,
         min(float(opens[-1]), c * 1.018),
         min(float(highs[-1]), c * 1.018),
-        min(e9, c * 1.020),
+        min(e9, c * VDU_MAX_TRIGGER_MULT),
     )
     trigger_pivot_price = round_krx_tick(raw_trigger, direction="up")
-    trigger_gap_pct = (trigger_pivot_price / c - 1.0) * 100.0
 
-    min3_low = float(min(lows[-3:]))
-    raw_stop = min(min3_low * 0.988, s20 * 0.975)
-    risk_from_trigger_pct = (trigger_pivot_price - raw_stop) / trigger_pivot_price * 100.0
-    if risk_from_trigger_pct > 4.8:
+    raw_stop = min(float(min(lows[-3:])) * 0.988, s20 * 0.975)
+    raw_risk_pct = (trigger_pivot_price - raw_stop) / trigger_pivot_price * 100.0
+    if raw_risk_pct > 4.8:
         raw_stop = trigger_pivot_price * (1.0 - 0.046)
-    elif risk_from_trigger_pct < 3.2:
+    elif raw_risk_pct < 3.2:
         raw_stop = trigger_pivot_price * (1.0 - 0.035)
     stop_price = round_krx_tick(raw_stop, direction="down")
-    risk_from_trigger_pct = (trigger_pivot_price - stop_price) / trigger_pivot_price * 100.0
 
     hi_since_spike = float(max(highs[spike_idx:]))
     hi_60d = float(max(highs[max(0, n - 60) :]))
     overhead_ceiling_price = round_krx_tick(max(hi_since_spike, hi_60d), direction="nearest")
-    upside_to_ceiling_pct = (overhead_ceiling_price / trigger_pivot_price - 1.0) * 100.0
-    rr_ratio = upside_to_ceiling_pct / risk_from_trigger_pct if risk_from_trigger_pct > 0 else 0.0
-
-    if upside_to_ceiling_pct < 6.5 or rr_ratio < 1.8:
+    risk_pct, upside_pct, rr_ratio = vdu_risk_reward(trigger_pivot_price, stop_price, overhead_ceiling_price)
+    if upside_pct < VDU_MIN_UPSIDE_PCT or rr_ratio < VDU_MIN_RR:
         return None
 
-    hi_52w = float(max(highs[max(0, n - 250) :]))
-    off_52w_high_pct = (c / hi_52w - 1.0) * 100.0 if hi_52w > 0 else 0.0
-    held_spike_low = bool(min(float(x) for x in lows[spike_idx:]) >= float(lows[spike_idx]) * 0.985)
     ranges_10 = [float(highs[j] - lows[j]) for j in range(max(0, n - 10), n)]
     has_nr7 = bool(ranges_10 and min(ranges_10[-3:]) <= sorted(ranges_10)[min(2, len(ranges_10) - 1)])
     is_imminent_turnup = bool(c >= e9 and c >= float(opens[-1]) and chg_1d_pct >= 0.0 and cl_loc >= 0.50)
@@ -600,26 +622,20 @@ def detect_pre_surge_vdu_ohlcv(
     return {
         "spike_date": best_date,
         "spike_mult": round(best_mult, 1),
-        "spike_ret_pct": round(best_ret_pct, 1),
         "spike_high_pct": round(best_high_pct, 1),
         "spike_count": spike_count,
         "up_down_vol_ratio": round(up_down_vol_ratio, 2),
-        "off_52w_high_pct": round(off_52w_high_pct, 1),
-        "held_spike_low": held_spike_low,
         "is_imminent_turnup": is_imminent_turnup,
         "has_pocket_pivot": has_pocket_pivot,
         "vdu_vs_spike_pct": round(vdu_vs_spike * 100.0, 0),
-        "last_vs_spike_pct": round(last_vs_spike * 100.0, 0),
         "vdu_vs_med_ratio": round(vdu_vs_med, 2),
-        "avg3_vs_med_ratio": round(avg3_vs_med, 2),
         "ma_spread_pct": round(ma_spread_pct, 1),
         "has_nr7": has_nr7,
         "trigger_pivot_price": trigger_pivot_price,
-        "trigger_gap_pct": round(trigger_gap_pct, 1),
         "overhead_ceiling_price": overhead_ceiling_price,
-        "upside_to_ceiling_pct": round(upside_to_ceiling_pct, 1),
+        "upside_to_ceiling_pct": round(upside_pct, 1),
         "stop_price": stop_price,
-        "risk_pct": round(risk_from_trigger_pct, 1),
+        "risk_pct": round(risk_pct, 1),
         "rr_ratio": round(rr_ratio, 2),
     }
 
@@ -682,11 +698,11 @@ def evaluate_intraday_30m_60m_vdu(
 
     # Micro-pivot incorporates afternoon high and overhead 30m/60m MAs, strictly capped at +2.0% above close
     micro_candidates = [min(pm_high, c_last * 1.018)]
-    if c_last < s20_30 <= c_last * 1.020:
+    if c_last < s20_30 <= c_last * VDU_MAX_TRIGGER_MULT:
         micro_candidates.append(s20_30)
-    if c_last < e9_60 <= c_last * 1.020:
+    if c_last < e9_60 <= c_last * VDU_MAX_TRIGGER_MULT:
         micro_candidates.append(e9_60)
-    if c_last < s20_60 <= c_last * 1.020:
+    if c_last < s20_60 <= c_last * VDU_MAX_TRIGGER_MULT:
         micro_candidates.append(s20_60)
     micro_pivot_price = round_krx_tick(max(micro_candidates), direction="up")
 

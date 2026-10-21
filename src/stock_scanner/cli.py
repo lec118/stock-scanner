@@ -219,7 +219,7 @@ def make_morning_briefing_once(root: Path, settings: dict, *, force: bool = Fals
                 "job": "KRX_MORNING_BRIEFING",
                 "status": "sent" if delivery.ok else "failed",
                 "scanned": report.total_scanned,
-                "picks": [p.symbol.name for p in report.selected_picks],
+                "picks": [p.symbol.name for p in report.vdu_picks],
             }, ensure_ascii=False))
             return delivery.ok
         else:
