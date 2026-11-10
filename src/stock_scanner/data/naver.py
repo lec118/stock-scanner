@@ -89,6 +89,10 @@ class NaverProvider:
         except (ET.ParseError, KeyError, ValueError) as exc:
             raise DataUnavailable(f"Naver daily payload changed: {exc}") from exc
 
+    def hourly_bars(self, symbol: Symbol, as_of: date) -> list[Bar]:
+        from stock_scanner.data.closed_hourly import naver_hourly
+        return naver_hourly(self, symbol, as_of)
+
     def weekly_bars(self, symbol: Symbol, count: int = 260) -> list[Bar]:
         payload = self._get(
             self.DAILY_URL,

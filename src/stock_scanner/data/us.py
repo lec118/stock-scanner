@@ -28,6 +28,9 @@ class USDailyProvider:
     def intraday_minutes(self, symbol: Symbol, session_date: date) -> list[Bar]:
         raise DataUnavailable("US scanner is daily-only")
 
+    def hourly_bars(self, symbol: Symbol, as_of: date) -> list[Bar]:
+        return self.fallback.hourly_bars(symbol, as_of)
+
     def probe(self, symbol: Symbol, session_date: date) -> list[DataCoverage]:
         try:
             return self.primary.probe(symbol, session_date)

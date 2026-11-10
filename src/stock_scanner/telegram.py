@@ -12,6 +12,19 @@ class Delivery:
     detail: str
 
 
+def send_once(store, sender, identity: str, message: str) -> str:
+    """Persisted lease avoids concurrent sends; no false success on lost ownership."""
+    owner = store.claim_alert(identity)
+    if owner is None:
+        return 'already_sent' if store.alert_exists(identity) else 'busy'
+    try:
+        delivery = sender.send(message)
+    except Exception as exc:
+        delivery = Delivery(False, type(exc).__name__)  # never leak sender URL/token
+    status = 'sent' if delivery.ok else 'failed'
+    return status if store.finish_alert(identity, owner, status, delivery.detail) else 'busy'
+
+
 class TelegramSender:
     """Send-only Telegram client. No polling/getUpdates code exists here."""
 
@@ -37,4 +50,7 @@ class TelegramSender:
         except Exception as exc:
             detail = f"{type(exc).__name__}: {exc}".replace(self._token, "<redacted>")
             return Delivery(False, detail[:300])
-        return Delivery(bool(payload.get("ok")), "ok" if payload.get("ok") else str(payload)[:300])
+        if not isinstance(payload, dict) or type(payload.get('ok')) is not bool:
+            return Delivery(False, 'Invalid Telegram response')
+        detail = 'ok' if payload['ok'] else str(payload).replace(self._token, '<redacted>')[:300]
+        return Delivery(payload['ok'], detail)

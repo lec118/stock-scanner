@@ -7,7 +7,7 @@ name = "krx-us-stock-scanner"
 version = "0.1.0"
 description = "Send-only KRX and US stock recommendation scanner"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["tzdata"]
 
 [project.scripts]
 stock-scanner = "stock_scanner.cli:main"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+import json
 from typing import Any
 
 from stock_scanner.data.provider import DataUnavailable
@@ -20,6 +21,36 @@ from stock_scanner.strategies import (
     weekly_watch,
 )
 from stock_scanner.universe import get_stock_sector
+from stock_scanner.strategies import daily_recovery
+from stock_scanner.data.closed_hourly import expected_session, is_us
+
+
+def scan_recovery_symbol(symbol, provider, store, settings, now):
+    """A daily profile boundary; old strategies cannot leak into the new alerts."""
+    config = settings['daily_recovery']
+    day = expected_session(symbol, now)
+    count = max(220, int(settings.get('scanner', {}).get('daily_history_bars', 220)))
+    daily = daily_recovery.closed_daily(symbol, provider.daily_bars(symbol, count=count), day, now)
+    limit_config = settings.get('scanner_us' if is_us(symbol) else 'scanner', {})
+    limit_key = 'minimum_daily_value_usd' if is_us(symbol) else 'minimum_daily_value_krw'
+    if sum(r.close*r.volume for r in daily[-20:])/20 < float(limit_config.get(limit_key, 0)):
+        print(json.dumps({'symbol':symbol.code, 'daily_recovery':'LOW_TURNOVER'}))
+        return []
+    store.upsert_bars(daily)
+    results, reasons = daily_recovery.structures(symbol, daily, config)
+    context = None
+    if results:
+        hourly = provider.hourly_bars(symbol, day)
+        context = daily_recovery.hourly_confirmation(symbol, hourly, daily)
+        reasons['hourly'] = 'QUALIFIED' if context['qualified'] else 'CLOSE_NOT_ABOVE_EMA9'
+        if not context['qualified']:
+            results = []
+    for result in results:
+        result.evidence['hourly'] = context
+        store.record_evaluation(result)
+    print(json.dumps({'symbol':symbol.code, 'policy':daily_recovery.POLICY,
+                      'basis_date':str(day), 'reasons':reasons}, ensure_ascii=False))
+    return results
 
 
 def _annotate_sector(results: list[Evaluation], symbol: Symbol) -> None:
@@ -120,8 +151,10 @@ def _record_results(
 
 def scan_symbol(
     symbol: Symbol, provider: Any, store: Store,
-    settings: dict[str, Any], session_date: date,
+    settings: dict[str, Any], session_date: date, *, now: datetime | None = None,
 ) -> list[Evaluation]:
+    if settings.get('daily_recovery', {}).get('enabled', False):
+        return scan_recovery_symbol(symbol, provider, store, settings, now or datetime.now(timezone.utc))
     is_us = symbol.market.upper() in ("NASDAQ", "NYSE", "AMEX")
     history_bars = int(settings.get("scanner", {}).get("daily_history_bars", 160))
     daily = provider.daily_bars(symbol, count=history_bars)
@@ -224,6 +257,8 @@ def scan_weekly_symbol(
     settings: dict[str, Any], session_date: date,
 ) -> list[Evaluation]:
     """Scan weekly timeframe for Strategy #1 (Weekly Watch) & #4 (Weekly Compression)."""
+    if settings.get('daily_recovery', {}).get('enabled', False):
+        return []
     weekly = provider.weekly_bars(symbol, count=260)
     scan_week = session_date.isocalendar()[:2]
     completed_weekly = [
@@ -257,6 +292,8 @@ def scan_monthly_symbol(
     settings: dict[str, Any], session_date: date,
 ) -> list[Evaluation]:
     """Scan monthly timeframe for Strategy #1 (Monthly Watch) & #4 (Monthly Compression)."""
+    if settings.get('daily_recovery', {}).get('enabled', False):
+        return []
     watch_config = settings.get("monthly_watch", {})
     compression_config = settings.get("monthly_compression", {})
     if not watch_config.get("enabled", True) and not compression_config.get("enabled", True):

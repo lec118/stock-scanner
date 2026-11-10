@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import html
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 from stock_scanner.models import Evaluation, Symbol
@@ -33,7 +33,10 @@ def _number(value: object, digits: int = 2, prefix: str = "") -> str:
 def render_summary(market: str, total_universe: int, valid_data: int, evaluations: int, timeframe: str = "daily") -> str:
     is_us = market.upper() in ("US", "NASDAQ", "NYSE")
     tf_lower = timeframe.lower()
-    if tf_lower == "weekly":
+    if tf_lower == 'daily-recovery':
+        tf_label = '일봉 회복·200반등'
+        flag = '🇺🇸' if is_us else '🇰🇷'
+    elif tf_lower == "weekly":
         tf_label = "주봉 중기"
         flag = "🌊"
     elif tf_lower == "monthly":
@@ -65,7 +68,27 @@ def render_summary(market: str, total_universe: int, valid_data: int, evaluation
 
 
 
+def render_daily_recovery(result: Evaluation) -> str:
+    symbol, e = result.symbol, result.evidence
+    us = symbol.market.upper() in ('NASDAQ', 'NYSE', 'AMEX')
+    title = '회복' if result.stage == 'DAILY_RECOVERY' else '200반등'
+    line = ('4~24거래일 기준 저가', e.get('support')) if result.stage == 'DAILY_RECOVERY' else ('일봉 SMA200', e.get('sma200'))
+    hourly = e['hourly']
+    stamp = datetime.fromisoformat(hourly['confirmed_at'])
+    return '\n'.join([
+        f'<b>↗️ {title} · 일봉</b>',
+        f'<a href="{html.escape(stock_url(symbol), quote=True)}">{html.escape(symbol.name)} ({html.escape(symbol.code)})</a>',
+        f'• {"미국" if us else "국내"} · {result.signal_time:%Y-%m-%d} 확정 일봉',
+        f'• {line[0]} {_number(line[1], 2 if us else 0, "$" if us else "")}',
+        '• 확정 1시간 종가 > EMA9 ✅',
+        f'• 1시간 확인: {stamp:%m-%d %H:%M} {"미 동부" if us else "KST"}',
+        '※ 차트 확인용 · 자동매매·손익 보장 없음',
+    ])
+
+
 def render_telegram(result: Evaluation) -> str:
+    if result.stage in {'DAILY_RECOVERY', 'DAILY_200_BOUNCE'}:
+        return render_daily_recovery(result)
     symbol = result.symbol
     is_us = symbol.market.upper() in ("NASDAQ", "NYSE", "AMEX")
     curr_prefix = "$" if is_us else ""

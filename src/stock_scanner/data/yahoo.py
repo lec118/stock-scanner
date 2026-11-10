@@ -216,6 +216,10 @@ class YahooProvider:
         # Not needed for daily-only US scanner profile
         raise DataUnavailable("Intraday minutes not implemented for YahooProvider (daily-only profile)")
 
+    def hourly_bars(self, symbol: Symbol, as_of: date) -> list[Bar]:
+        from stock_scanner.data.closed_hourly import yahoo_hourly
+        return yahoo_hourly(self, symbol, as_of)
+
     def probe(self, symbol: Symbol, session_date: date) -> list[DataCoverage]:
         daily = self.daily_bars(symbol, 10)
         return [

@@ -25,7 +25,7 @@ from stock_scanner.scanner import scan_monthly_symbol, scan_symbol, scan_weekly_
 from stock_scanner.scheduler import DailyJob, run_daily_jobs
 from stock_scanner.signals import render_summary, render_telegram
 from stock_scanner.storage import Store
-from stock_scanner.telegram import TelegramSender
+from stock_scanner.telegram import TelegramSender, send_once
 from stock_scanner.universe import NaverUniverseProvider, load_symbols, refresh_symbols_file
 from stock_scanner.universe_us import NaverUSUniverseProvider, refresh_us_symbols_file
 
@@ -95,6 +95,8 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
     tracker = PerformanceTracker(db_path)
 
     telegram_config = settings.get("telegram", {})
+    recovery_only = bool(settings.get('daily_recovery', {}).get('enabled', False))
+    recovery_cache = {}
     sender = None
     if telegram_config.get("enabled"):
         sender = TelegramSender(env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID"))
@@ -111,6 +113,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
             "errors": [],
         }
         delivery_failed = False
+        data_failed = False
         now_kst = datetime.now(KST)
         today = now_kst.date()
         scan_date = (
@@ -125,12 +128,23 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                 elif timeframe == "monthly":
                     results = scan_monthly_symbol(symbol, provider, store, settings, today)
                 else:
-                    results = scan_symbol(symbol, provider, store, settings, scan_date)
+                    if recovery_only:
+                        from stock_scanner.data.closed_hourly import expected_session
+                        key = (symbol.code, expected_session(symbol, now_kst))
+                        if key not in recovery_cache:
+                            results = scan_symbol(symbol, provider, store, settings, scan_date, now=now_kst)
+                            # Failed hourly fetches retry; successful peers need no new calls.
+                            recovery_cache[key] = results
+                        results = recovery_cache[key]
+                        for old_key in [k for k in recovery_cache if k[0] == symbol.code and k != key]:
+                            del recovery_cache[old_key]
+                    else:
+                        results = scan_symbol(symbol, provider, store, settings, scan_date)
                 funnel["data_valid"] += 1
                 funnel["evaluations"] += len(results)
                 for result in results:
                     if result.stage in {
-                        "CANDIDATE", "DAILY_MEDIUM_SWING", "DAILY_WATCH",
+                        "CANDIDATE", "DAILY_MEDIUM_SWING", "DAILY_WATCH", "DAILY_RECOVERY", "DAILY_200_BOUNCE",
                         "DAILY_COMPRESSION_WATCH", "DAILY_SPRING",
                         "WEEKLY_WATCH", "WEEKLY_COMPRESSION",
                         "MONTHLY_WATCH", "MONTHLY_COMPRESSION",
@@ -143,41 +157,44 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                         continue
                     message = render_telegram(result)
                     if sender:
-                        delivery = sender.send(message)
-                        store.record_alert(identity, "sent" if delivery.ok else "failed", delivery.detail)
-                        if delivery.ok:
+                        delivery_status = send_once(store, sender, identity, message)
+                        if delivery_status == 'sent':
                             funnel["alerts"] += 1
-                            tracker.record_recommendation(result)
-                        else:
+                            if not recovery_only:
+                                tracker.record_recommendation(result)
+                        elif delivery_status != 'already_sent':
                             delivery_failed = True
                     else:
                         print(message)
                         print()
                         store.record_alert(identity, "stdout", "telegram disabled")
                         funnel["alerts"] += 1
-                        tracker.record_recommendation(result)
+                        if not recovery_only:
+                            tracker.record_recommendation(result)
             except Exception as exc:
+                data_failed = True
                 funnel["errors"].append(f"{symbol.code}:{type(exc).__name__}:{exc}")
 
         # Report an all-data failure as well: otherwise the US job can run
         # successfully yet stay completely silent when every provider fails.
-        if sender and telegram_config.get("heartbeat_enabled") and funnel["alerts"] == 0:
-            heartbeat_id = f"HEARTBEAT:{market_tag}:{timeframe.upper()}:{today.isoformat()}"
+        if (sender and telegram_config.get("heartbeat_enabled") and funnel["alerts"] == 0
+                and not (recovery_only and funnel['evaluations'] > 0 and not data_failed)):
+            card_timeframe = 'daily-recovery' if recovery_only else timeframe
+            heartbeat_id = f"HEARTBEAT:{market_tag}:{card_timeframe.upper()}:{today.isoformat()}"
             if not store.alert_exists(heartbeat_id):
                 summary_msg = render_summary(
-                    market_tag, funnel["universe"], funnel["data_valid"], funnel["evaluations"], timeframe=timeframe,
+                    market_tag, funnel["universe"], funnel["data_valid"], funnel["evaluations"], timeframe=card_timeframe,
                 )
-                delivery = sender.send(summary_msg)
-                store.record_alert(
-                    heartbeat_id, "sent" if delivery.ok else "failed", delivery.detail
-                )
-                if not delivery.ok:
+                if recovery_only and data_failed:
+                    summary_msg += '\n⚠️ 일부 데이터 미확인 · 확인 실패 종목은 재시도합니다.'
+                delivery_status = send_once(store, sender, heartbeat_id, summary_msg)
+                if delivery_status not in ('sent', 'already_sent'):
                     delivery_failed = True
 
         print(json.dumps(funnel, ensure_ascii=False))
         # Keep the scheduled job retryable when every provider request failed.
         # The warning identity is deduplicated, so retries do not spam Telegram.
-        return funnel["data_valid"] > 0 and not delivery_failed
+        return funnel["data_valid"] > 0 and not delivery_failed and not (recovery_only and data_failed)
 
     return scan_once, store, tracker
 
@@ -242,6 +259,10 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
         markets = [market for market in markets if market != "us"]
 
     target_timeframe = getattr(args, "timeframe", "daily").lower()
+    recovery_only = bool(settings.get('daily_recovery', {}).get('enabled', False))
+    if recovery_only and target_timeframe != 'daily':
+        print('회복/200반등 프로필: --timeframe daily만 사용합니다. 기존 알림은 비활성입니다.', file=sys.stderr)
+        return 2
     timeframes = ["daily", "weekly"] if target_timeframe == "all" else [target_timeframe]
     if "us" in markets and any(tf in ("monthly", "morning") for tf in timeframes):
         if target_market == "us":
@@ -272,9 +293,9 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
 
     jobs: list[DailyJob] = []
     resources = []
-    vdu_only = bool(settings.get("scanner", {}).get("vdu_only", False))
+    vdu_only = bool(settings.get("scanner", {}).get("vdu_only", False)) and not recovery_only
     try:
-        if "krx" in markets and bool(settings.get("morning_briefing", {}).get("enabled", True)):
+        if not recovery_only and "krx" in markets and bool(settings.get("morning_briefing", {}).get("enabled", True)):
             mb_cfg = settings.get("morning_briefing", {})
             briefing_once, store_mb = make_morning_briefing_once(root, settings)
             resources.append((store_mb, None))
@@ -301,7 +322,7 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
                     weekdays=weekdays,
                 ))
 
-            if "us" in markets:
+            if "us" in markets and not recovery_only:
                 scan_weekly_us, store_w_us, tracker_w_us = make_scan_once(root, settings, market="us", timeframe="weekly")
                 resources.append((store_w_us, tracker_w_us))
                 jobs.append(DailyJob(
@@ -310,7 +331,7 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
                     weekdays=frozenset({5}),
                 ))
 
-            if "krx" in markets:
+            if "krx" in markets and not recovery_only:
                 scan_weekly, store_w, tracker_w = make_scan_once(root, settings, market="krx", timeframe="weekly")
                 resources.append((store_w, tracker_w))
                 jobs.append(DailyJob(
@@ -448,6 +469,9 @@ def command_status(root: Path, settings: dict) -> int:
         },
         "bars": counts, "evaluations": evaluations, "alerts": alerts,
         "telegram_enabled": bool(settings["telegram"].get("enabled")),
+        "alert_profile": "DAILY_RECOVERY_V1" if settings.get("daily_recovery", {}).get("enabled") else "legacy",
+        "confirmation": ("closed daily + last full regular-session 1h close > EMA9 (30-bar seed)"
+                         if settings.get("daily_recovery", {}).get("enabled") else "legacy strategy settings"),
         "historical_intraday": "requires verified CSV or official broker adapter",
         "calendar": "weekday fallback; official holiday adapter pending",
     }, ensure_ascii=False, indent=2))
@@ -476,7 +500,7 @@ def command_tracker(args: argparse.Namespace, root: Path, settings: dict) -> int
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
-        description="KRX & US completed-daily medium-term swing recommender (no trading)"
+        description="KRX & US closed-daily recovery / SMA200 bounce alerts (no trading)"
     )
     result.add_argument("--config", default="config/settings.toml")
     commands = result.add_subparsers(dest="command", required=True)

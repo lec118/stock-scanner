@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
+import uuid
 from pathlib import Path
 from typing import Iterable
 
@@ -28,6 +30,9 @@ CREATE TABLE IF NOT EXISTS alerts (
 CREATE TABLE IF NOT EXISTS forward_results (
  identity TEXT PRIMARY KEY, return_1d REAL, return_3d REAL, return_5d REAL,
  mfe REAL, mae REAL, invalidation_hit INTEGER
+);
+CREATE TABLE IF NOT EXISTS alert_leases (
+ identity TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at REAL NOT NULL
 );
 """
 
@@ -67,6 +72,35 @@ class Store:
             "SELECT 1 FROM alerts WHERE identity=? AND delivery_status IN ('sent','stdout')",
             (identity,),
         ).fetchone() is not None
+
+    def claim_alert(self, identity: str, *, now: float | None = None) -> str | None:
+        """Atomic cross-process claim; crash leases expire after five minutes."""
+        stamp = time.time() if now is None else now
+        owner = uuid.uuid4().hex
+        with self.connection:
+            changed = self.connection.execute(
+                """INSERT INTO alert_leases(identity,owner,expires_at)
+                   SELECT ?,?,? WHERE NOT EXISTS (
+                       SELECT 1 FROM alerts WHERE identity=? AND delivery_status IN ('sent','stdout'))
+                   ON CONFLICT(identity) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at
+                   WHERE alert_leases.expires_at<=?""",
+                (identity, owner, stamp+300, identity, stamp),
+            ).rowcount
+        return owner if changed else None
+
+    def finish_alert(self, identity: str, owner: str, status: str, detail: str = '') -> bool:
+        """Only the current lease owner can finalize; a late worker cannot overwrite."""
+        with self.connection:
+            changed = self.connection.execute(
+                'DELETE FROM alert_leases WHERE identity=? AND owner=?', (identity, owner),
+            ).rowcount
+            if not changed:
+                return False
+            self.connection.execute(
+                "INSERT OR REPLACE INTO alerts(identity,delivery_status,detail) VALUES(?,?,?)",
+                (identity, status, detail),
+            )
+        return True
 
     def record_alert(self, identity: str, status: str, detail: str = "") -> None:
         self.connection.execute(

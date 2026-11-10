@@ -33,6 +33,11 @@ fi
 export PYTHONPATH="$project_root/src"
 python_bin="$project_root/.venv/bin/python"
 
+# Hourly confirmation requires New York DST, never a fixed-offset fallback.
+if ! "$python_bin" -c 'from zoneinfo import ZoneInfo; ZoneInfo("America/New_York")'; then
+  "$python_bin" -m pip install tzdata
+fi
+
 # Reuse the service already running on the VPS. The first manual installation
 # used stock-scanner.service; creating krx-stock-scanner beside it would run
 # two scanners and duplicate alerts.
