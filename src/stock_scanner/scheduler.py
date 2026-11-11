@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from stock_scanner.market_calendar import is_scan_boundary, regular_session_open
 
@@ -18,17 +19,21 @@ class DailyJob:
     minute: int
     weekdays: frozenset[int]
     cadence: str = "daily"
+    timezone_name: str = "Asia/Seoul"
+    end_time: tuple[int, int] | None = None
 
 
 def run_daily_cycle(
     jobs: list[DailyJob], last_runs: dict[str, tuple[int, ...]], now: datetime,
 ) -> None:
     """Run every due market once without letting one market block the other."""
-    local_now = now.astimezone(KST)
     for job in jobs:
+        local_now = now.astimezone(ZoneInfo(job.timezone_name))
         if local_now.weekday() not in job.weekdays:
             continue
         if (local_now.hour, local_now.minute) < (job.hour, job.minute):
+            continue
+        if job.end_time is not None and (local_now.hour, local_now.minute) >= job.end_time:
             continue
         if job.cadence == "monthly":
             run_key = (local_now.year, local_now.month)

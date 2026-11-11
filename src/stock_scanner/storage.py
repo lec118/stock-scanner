@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS forward_results (
 CREATE TABLE IF NOT EXISTS alert_leases (
  identity TEXT PRIMARY KEY, owner TEXT NOT NULL, expires_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS alert_batches (
+ identity TEXT PRIMARY KEY, pages TEXT NOT NULL
+);
 """
 
 
@@ -46,6 +49,25 @@ class Store:
 
     def close(self) -> None:
         self.connection.close()
+
+    @staticmethod
+    def _validate_report_pages(pages) -> list[str]:
+        if (not isinstance(pages, list) or not pages
+                or any(not isinstance(page, str) or not page.strip() for page in pages)):
+            raise ValueError('Nonempty report page list required')
+        return pages
+
+    def get_alert_batch(self, identity: str) -> list[str] | None:
+        row = self.connection.execute('SELECT pages FROM alert_batches WHERE identity=?', (identity,)).fetchone()
+        return self._validate_report_pages(json.loads(row[0])) if row else None
+
+    def prepare_alert_batch(self, identity: str, pages: list[str]) -> list[str]:
+        """Freeze the first complete report so page retries survive process restarts."""
+        self._validate_report_pages(pages)
+        with self.connection:
+            self.connection.execute('INSERT OR IGNORE INTO alert_batches(identity,pages) VALUES(?,?)',
+                                    (identity, json.dumps(pages, ensure_ascii=False)))
+        return self.get_alert_batch(identity)
 
     def upsert_bars(self, bars: Iterable[Bar]) -> None:
         self.connection.executemany(

@@ -12,6 +12,7 @@ except Exception:
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from stock_scanner.config import env, load_env_file, load_settings
 from stock_scanner.data.naver import NaverProvider
@@ -23,11 +24,13 @@ from stock_scanner.data.yahoo import YahooProvider
 from stock_scanner.research.replay import load_verified_csv
 from stock_scanner.scanner import scan_monthly_symbol, scan_symbol, scan_weekly_symbol
 from stock_scanner.scheduler import DailyJob, run_daily_jobs
-from stock_scanner.signals import render_summary, render_telegram
+from stock_scanner.signals import render_summary, render_telegram, render_candidate_batch
 from stock_scanner.storage import Store
-from stock_scanner.telegram import TelegramSender, send_once
+from stock_scanner.telegram import TelegramSender, send_once, send_batch
 from stock_scanner.universe import NaverUniverseProvider, load_symbols, refresh_symbols_file
 from stock_scanner.universe_us import NaverUSUniverseProvider, refresh_us_symbols_file
+from stock_scanner.strategies.daily_recovery import POLICY as RECOVERY_POLICY
+from stock_scanner.data.closed_hourly import expected_session
 
 KST = timezone(timedelta(hours=9), name="KST")
 
@@ -97,6 +100,10 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
     telegram_config = settings.get("telegram", {})
     recovery_only = bool(settings.get('daily_recovery', {}).get('enabled', False))
     recovery_cache = {}
+    opening_config = settings.get('opening_alerts', {})
+    opening_alerts = recovery_only and bool(opening_config.get('enabled', False))
+    max_data_attempts = max(1, int(opening_config.get('max_data_attempts', 3)))
+    data_attempts = {}
     sender = None
     if telegram_config.get("enabled"):
         sender = TelegramSender(env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID"))
@@ -110,12 +117,31 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
             "data_valid": 0,
             "evaluations": 0,
             "alerts": 0,
+            "already_sent": 0,
+            "delivery_failed": 0,
+            "delivery_busy": 0,
+            "filtered_alerts": 0,
             "errors": [],
         }
         delivery_failed = False
         data_failed = False
         now_kst = datetime.now(KST)
         today = now_kst.date()
+        notification_day = now_kst.astimezone(ZoneInfo('America/New_York')).date() if is_us and opening_alerts else today
+        batch_identity = f'OPENING_BATCH_V1:{RECOVERY_POLICY}:{market_tag}:{notification_day.isoformat()}'
+        if opening_alerts and sender:
+            pending = store.get_alert_batch(batch_identity)
+            if pending is not None:
+                delivery = send_batch(store, sender, batch_identity, pending)
+                print(json.dumps(dict(market=market_tag, batch_replay=True,
+                                      summary_delivery=delivery['status'], batch_delivery=delivery)), flush=True)
+                return delivery['status'] in ('sent', 'already_sent')
+        batch_candidates = {}
+        if opening_alerts:
+            data_attempts.setdefault(notification_day, 0)
+            for old_day in list(data_attempts):
+                if old_day != notification_day:
+                    del data_attempts[old_day]
         scan_date = (
             today + timedelta(days=1)
             if (not is_us and timeframe == "daily" and (now_kst.hour, now_kst.minute) >= (15, 35))
@@ -129,7 +155,6 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                     results = scan_monthly_symbol(symbol, provider, store, settings, today)
                 else:
                     if recovery_only:
-                        from stock_scanner.data.closed_hourly import expected_session
                         key = (symbol.code, expected_session(symbol, now_kst))
                         if key not in recovery_cache:
                             results = scan_symbol(symbol, provider, store, settings, scan_date, now=now_kst)
@@ -149,11 +174,17 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                         "WEEKLY_WATCH", "WEEKLY_COMPRESSION",
                         "MONTHLY_WATCH", "MONTHLY_COMPRESSION",
                     } and not telegram_config.get("candidate_alerts", True):
+                        funnel['filtered_alerts'] += 1
                         continue
                     if result.stage == "ENTRY_CONFIRMED" and not telegram_config.get("entry_alerts", True):
+                        funnel['filtered_alerts'] += 1
                         continue
                     identity = result.identity()
+                    if opening_alerts:
+                        batch_candidates[identity] = result
+                        continue  # Only the final market-wide report may send.
                     if store.alert_exists(identity):
+                        funnel['already_sent'] += 1
                         continue
                     message = render_telegram(result)
                     if sender:
@@ -162,7 +193,10 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                             funnel["alerts"] += 1
                             if not recovery_only:
                                 tracker.record_recommendation(result)
-                        elif delivery_status != 'already_sent':
+                        elif delivery_status == 'already_sent':
+                            funnel['already_sent'] += 1
+                        else:
+                            funnel['delivery_busy' if delivery_status == 'busy' else 'delivery_failed'] += 1
                             delivery_failed = True
                     else:
                         print(message)
@@ -177,6 +211,35 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
 
         # Report an all-data failure as well: otherwise the US job can run
         # successfully yet stay completely silent when every provider fails.
+        data_retry_exhausted = False
+        if opening_alerts and data_failed:
+            data_attempts[notification_day] += 1
+            data_retry_exhausted = data_attempts[notification_day] >= max_data_attempts
+        if opening_alerts:
+            funnel['data_retry_exhausted'] = data_retry_exhausted
+            if data_failed and not data_retry_exhausted:
+                funnel['summary_delivery'] = 'WAITING_FOR_DATA_RETRY'
+                print(json.dumps(funnel, ensure_ascii=False), flush=True)
+                return False
+            if batch_candidates or telegram_config.get('heartbeat_enabled'):
+                pages = render_candidate_batch(market_tag, notification_day, list(batch_candidates.values()),
+                                               funnel['universe'], funnel['data_valid'],
+                                               filtered=funnel['filtered_alerts'])
+                if sender:
+                    delivery = send_batch(store, sender, batch_identity, pages)
+                    funnel['summary_delivery'] = delivery['status']
+                    funnel['batch_delivery'] = delivery
+                    funnel['batch_candidate_count'] = len(batch_candidates)
+                    funnel['messages_sent'] = delivery['sent']
+                    if delivery['status'] == 'sent':
+                        funnel['alerts'] = len(batch_candidates)
+                    delivery_failed = delivery['status'] not in ('sent', 'already_sent')
+                else:
+                    for page in pages:
+                        print(page)
+                    funnel['summary_delivery'] = 'TELEGRAM_DISABLED'
+            print(json.dumps(funnel, ensure_ascii=False), flush=True)
+            return not delivery_failed
         if (sender and telegram_config.get("heartbeat_enabled") and funnel["alerts"] == 0
                 and not (recovery_only and funnel['evaluations'] > 0 and not data_failed)):
             card_timeframe = 'daily-recovery' if recovery_only else timeframe
@@ -188,10 +251,11 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                 if recovery_only and data_failed:
                     summary_msg += '\n⚠️ 일부 데이터 미확인 · 확인 실패 종목은 재시도합니다.'
                 delivery_status = send_once(store, sender, heartbeat_id, summary_msg)
+                funnel['summary_delivery'] = delivery_status
                 if delivery_status not in ('sent', 'already_sent'):
                     delivery_failed = True
 
-        print(json.dumps(funnel, ensure_ascii=False))
+        print(json.dumps(funnel, ensure_ascii=False), flush=True)
         # Keep the scheduled job retryable when every provider request failed.
         # The warning identity is deduplicated, so retries do not spam Telegram.
         return funnel["data_valid"] > 0 and not delivery_failed and not (recovery_only and data_failed)
@@ -315,12 +379,21 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
                 hour_key = "daily_scan_hour_kst" if market == "us" else "daily_scan_hour"
                 minute_key = "daily_scan_minute_kst" if market == "us" else "daily_scan_minute"
                 weekdays = frozenset({1, 2, 3, 4, 5} if market == "us" else {0, 1, 2, 3, 4})
-                jobs.append(DailyJob(
-                    name=f"{market.upper()}_DAILY", scan_once=scan_once,
-                    hour=int(scanner_config.get(hour_key, 6 if market == "us" else 15)),
-                    minute=int(scanner_config.get(minute_key, 30 if market == "us" else 40)),
-                    weekdays=weekdays,
-                ))
+                if recovery_only and settings.get('opening_alerts', {}).get('enabled', False):
+                    jobs.append(DailyJob(
+                        name=f"{market.upper()}_DAILY", scan_once=scan_once,
+                        hour=9, minute=30 if market == 'us' else 0,
+                        weekdays=frozenset({0, 1, 2, 3, 4}),
+                        timezone_name='America/New_York' if market == 'us' else 'Asia/Seoul',
+                        end_time=(16, 0) if market == 'us' else (15, 30),
+                    ))
+                else:
+                    jobs.append(DailyJob(
+                        name=f"{market.upper()}_DAILY", scan_once=scan_once,
+                        hour=int(scanner_config.get(hour_key, 6 if market == "us" else 15)),
+                        minute=int(scanner_config.get(minute_key, 30 if market == "us" else 40)),
+                        weekdays=weekdays,
+                    ))
 
             if "us" in markets and not recovery_only:
                 scan_weekly_us, store_w_us, tracker_w_us = make_scan_once(root, settings, market="us", timeframe="weekly")
@@ -355,7 +428,7 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
                     ))
 
         print("[Scheduler] registered jobs=" + ", ".join(
-            f"{job.name}@{job.hour:02d}:{job.minute:02d} KST" for job in jobs
+            f"{job.name}@{job.hour:02d}:{job.minute:02d} {job.timezone_name}" for job in jobs
         ), flush=True)
         run_daily_jobs(jobs, int(settings.get("scanner", {}).get("poll_seconds", 60)))
     finally:

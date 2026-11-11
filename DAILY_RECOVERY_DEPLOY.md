@@ -1,5 +1,7 @@
 # 일봉 회복 / 200반등 업데이트 — 2026-11-11
 
+> 최신 개장 시각 알림 배포는 `OPENING_ALERTS_DEPLOY.md`를 따르세요. 아래 마감 후 배포 패키지/스케줄은 이전 버전 기록입니다.
+
 ## 변경 범위
 
 - 새 판단: `src/stock_scanner/strategies/daily_recovery.py`

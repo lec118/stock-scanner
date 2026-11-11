@@ -25,6 +25,21 @@ def send_once(store, sender, identity: str, message: str) -> str:
     return status if store.finish_alert(identity, owner, status, delivery.detail) else 'busy'
 
 
+def send_batch(store, sender, identity: str, pages: list[str]) -> dict:
+    """Send only unsent pages of an immutable daily report; stop on first failure."""
+    report = store.prepare_alert_batch(identity, pages)
+    result = dict(sent=0, already_sent=0, pages=len(report), status='sent')
+    for index, message in enumerate(report):
+        status = send_once(store, sender, f'{identity}:PAGE:{index+1}', message)
+        if status not in ('sent', 'already_sent'):
+            result['status'] = status
+            return result
+        result[status] += 1
+    if not result['sent']:
+        result['status'] = 'already_sent'
+    return result
+
+
 class TelegramSender:
     """Send-only Telegram client. No polling/getUpdates code exists here."""
 

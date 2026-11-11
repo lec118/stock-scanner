@@ -59,6 +59,8 @@ def render_summary(market: str, total_universe: int, valid_data: int, evaluation
         status_text = f"🎯 <b>추천 종목 {evaluations}건 포착</b>"
     else:
         status_text = "💤 <b>조건 부합 종목 0건 (시장 관망)</b>"
+    if 0 < valid_data < total_universe:
+        status_text += "\n⚠️ 확인된 종목 기준 · 미확인 종목이 있어 전체 판단은 미완료"
     return (
         f"{flag} <b>[{label} 스캔 브리핑]</b>\n"
         f"• 유니버스: <code>{valid_data}/{total_universe}개 종목 점검</code>\n"
@@ -67,19 +69,78 @@ def render_summary(market: str, total_universe: int, valid_data: int, evaluation
     )
 
 
+def render_candidate_batch(market, day, results, total, valid, *, filtered=0, max_units=3800):
+    """Compact, linked candidate list; split only at whole lines if necessary."""
+    market_label = '🇺🇸 미국' if market == 'US' else '🇰🇷 국내'
+    header = f'<b>[포지션 후보 · {market_label}]</b>\n{day} 개장 · 전 거래일 확정봉 기준\n점검 {valid}/{total}종목'
+    lines = []
+    for stage, label in (('DAILY_RECOVERY', '🔵 회복'), ('DAILY_200_BOUNCE', '🟦 200반등')):
+        rows = sorted((r for r in results if r.stage == stage), key=lambda r: r.symbol.code)
+        if not rows:
+            continue
+        lines.append(f'\n<b>{label} · {len(rows)}건</b>')
+        for row in rows:
+            name = html.escape(row.symbol.name[:100])
+            code = html.escape(row.symbol.code[:40])
+            url = html.escape(stock_url(row.symbol), quote=True)
+            item=f'• <a href="{url}">{name} ({code})</a>'
+            if row.stage=='DAILY_RECOVERY':
+                item+='\n  └ '+_swing_day_label(row)
+            lines.append(item)  # Keep the symbol and its anchor date on one page.
+    if not results:
+        if valid == 0:
+            lines.append('⚠️ 스캔 대상 없음' if total == 0 else '⚠️ 시세 데이터 수집·검증 실패')
+        elif filtered:
+            lines.append('후보 알림 설정으로 표시가 비활성화되어 있습니다.')
+        else:
+            lines.append('조건 부합 종목 0건')
+    if valid < total:
+        lines.append('⚠️ 일부 종목 데이터 미확인 · 확인된 종목만 표시')
+    if results:
+        lines.append('\n공통: 신호일 확정 1시간 종가 > EMA9 · 후보 알림, 매매 지시 아님')
+
+    def units(text):
+        return len(text.encode('utf-16-le')) // 2
+
+    pages = []
+    current = header
+    for line in lines:
+        if units(header + '\n' + line) > max_units:
+            raise ValueError('Candidate report line exceeds safe message size')
+        if units(current + '\n' + line) > max_units:
+            pages.append(current)
+            current = header
+        current += '\n' + line
+    pages.append(current)
+    if len(pages) > 1:
+        pages = [f'{page}\n({index+1}/{len(pages)})' for index,page in enumerate(pages)]
+    return pages
+
+
+
+def _swing_day_label(result: Evaluation) -> str:
+    evidence=getattr(result,'evidence',None)
+    value=evidence.get('support_date') if isinstance(evidence,dict) else None
+    try:
+        day=datetime.strptime(value,'%Y-%m-%d').date()
+        return f'스윕 저점 {day:%Y-%m-%d} · 현지 거래일'
+    except (ValueError,TypeError):
+        return '스윕 저점 거래일 확인 불가'
+
 
 def render_daily_recovery(result: Evaluation) -> str:
     symbol, e = result.symbol, result.evidence
     us = symbol.market.upper() in ('NASDAQ', 'NYSE', 'AMEX')
     title = '회복' if result.stage == 'DAILY_RECOVERY' else '200반등'
-    line = ('4~24거래일 기준 저가', e.get('support')) if result.stage == 'DAILY_RECOVERY' else ('일봉 SMA200', e.get('sma200'))
+    level_line=(_swing_day_label(result) if result.stage=='DAILY_RECOVERY' else
+                '일봉 SMA200 '+_number(e.get('sma200'),2 if us else 0,'$' if us else ''))
     hourly = e['hourly']
     stamp = datetime.fromisoformat(hourly['confirmed_at'])
     return '\n'.join([
         f'<b>↗️ {title} · 일봉</b>',
         f'<a href="{html.escape(stock_url(symbol), quote=True)}">{html.escape(symbol.name)} ({html.escape(symbol.code)})</a>',
         f'• {"미국" if us else "국내"} · {result.signal_time:%Y-%m-%d} 확정 일봉',
-        f'• {line[0]} {_number(line[1], 2 if us else 0, "$" if us else "")}',
+        f'• {level_line}',
         '• 확정 1시간 종가 > EMA9 ✅',
         f'• 1시간 확인: {stamp:%m-%d %H:%M} {"미 동부" if us else "KST"}',
         '※ 차트 확인용 · 자동매매·손익 보장 없음',

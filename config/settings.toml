@@ -279,3 +279,7 @@ near_sma200_fraction = 0.003
 # US tick is not supplied by the reader: strict engulfing by default.
 us_tick_size = 0.0
 
+[opening_alerts]
+enabled = true
+max_data_attempts = 3
+

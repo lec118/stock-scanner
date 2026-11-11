@@ -33,7 +33,7 @@ def daily(symbol=KR):
         c=100+i*.02
         rows.append(Bar(symbol.code,'1d',datetime.combine(d,datetime.min.time(),market_zone(symbol)),
                         c,c+1,c-1,c,1_000_000))
-    rows[-8]=replace(rows[-8],low=100)
+    rows[-8]=replace(rows[-8],open=102,high=105,low=100,close=102)
     rows[-1]=replace(rows[-1],open=101,high=104,low=99,close=103)
     return rows
 
@@ -51,19 +51,42 @@ def now(symbol=KR):
 
 
 class DailyRecoveryTests(unittest.TestCase):
-    def test_trading_bars_not_calendar_days_and_recent_lower_low_excluded(self):
-        rows=daily();rows[-2]=replace(rows[-2],low=99.5)
+    def test_level_is_inside_lower_wick_for_krx_and_us_not_body(self):
+        for symbol in (KR,US):
+            for opening,close in ((101,103),(103,101),(101,101)):
+                rows=daily(symbol); rows[-1]=replace(rows[-1],open=opening,close=close)
+                self.assertIn(rule.RECOVERY,[r.stage for r in rule.structures(symbol,rows,{})[0]])
+            for opening in (99.5,100):
+                rows=daily(symbol); rows[-1]=replace(rows[-1],open=opening)
+                self.assertEqual(rule.structures(symbol,rows,{})[1][rule.RECOVERY],
+                                 'NO_SELECTED_LEVEL_WICK_SWEEP')
+
+    def test_trading_bars_not_calendar_days_and_confirmed_anchor(self):
+        rows=daily()
         found,reasons=rule.structures(KR,rows,{})
         event=next(r for r in found if r.stage==rule.RECOVERY)
         self.assertEqual(event.evidence['support'],100)
         self.assertEqual(event.evidence['support_date'],rows[-8].timestamp.date().isoformat())
         self.assertEqual(reasons[rule.RECOVERY],'QUALIFIED')
+        self.assertEqual(event.evidence['lookback_bars'],24)
+        self.assertEqual(event.evidence['window_end'],rows[-5].timestamp.date().isoformat())
+        self.assertEqual(event.evidence['window_start'],rows[-25].timestamp.date().isoformat())
+        self.assertLess(event.evidence['signal_low'],event.evidence['support'])
 
-    def test_four_and_twenty_four_are_inclusive(self):
-        for age in (3,4,24,25):
-            rows=daily();rows[-1-age]=replace(rows[-1-age],low=98)
-            events,_=rule.structures(KR,rows,{})
-            self.assertEqual(any(r.stage==rule.RECOVERY for r in events),age in (3,25))
+    def test_recent_sweep_consumes_old_level(self):
+        rows=daily();rows[-2]=replace(rows[-2],low=99.5)
+        self.assertNotIn(rule.RECOVERY,[x.stage for x in rule.structures(KR,rows,{})[0]])
+
+    def test_recent_deeper_low_cannot_be_ignored_miko_shape(self):
+        for symbol in (KR,US):
+            rows=daily(symbol)
+            rows=[replace(r,open=r.open*200,high=r.high*200,low=r.low*200,close=r.close*200) for r in rows]
+            rows[-8]=replace(rows[-8],low=19400)
+            rows[-3]=replace(rows[-3],low=17500)
+            rows[-1]=replace(rows[-1],open=20150,high=20400,low=19320,close=19570)
+            found,reasons=rule.structures(symbol,rows,{})
+            self.assertEqual(reasons[rule.RECOVERY],'NO_INTACT_WICK_SWING')
+            self.assertNotIn(rule.RECOVERY,[r.stage for r in found])
 
     def test_strict_recovery_boundaries_no_stack_required(self):
         rows=daily(); rows[-1]=replace(rows[-1],close=101)
@@ -184,6 +207,17 @@ class ProviderTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_signal_and_batch_show_anchor_trading_day_not_signal_day(self):
+        from stock_scanner.signals import render_candidate_batch
+        events,_=rule.structures(KR,daily(),{})
+        event=next(e for e in events if e.stage==rule.RECOVERY)
+        event.evidence['hourly']=rule.hourly_confirmation(KR,hourly(),daily())
+        anchor=daily()[-8].timestamp.date().isoformat()
+        for text in (render_telegram(event),render_candidate_batch('KRX','2026-11-11',[event],1,1)[0]):
+            self.assertIn('스윕 저점 '+anchor,text)
+            self.assertNotIn('24거래일 최저가',text)
+        self.assertNotIn('anchor_ms',event.evidence['liquidity_level'])
+
     def test_data_and_delivery_retry_cache_and_restart_deduplication(self):
         from stock_scanner.cli import make_scan_once
         provider = SimpleNamespace(daily_bars=Mock(return_value=daily()),

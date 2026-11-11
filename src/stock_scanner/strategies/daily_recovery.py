@@ -2,14 +2,16 @@
 from datetime import timedelta
 from decimal import Decimal
 import math
+from types import SimpleNamespace
 
 from stock_scanner.data.closed_hourly import full_hour_starts, is_us, market_zone, session_bounds
 from stock_scanner.data.provider import DataUnavailable
 from stock_scanner.indicators import ema, sma
 from stock_scanner.models import Evaluation
 from stock_scanner.strategies.common import krx_tick_size
+from stock_scanner.strategies.liquidity_swing_watch import Parameters as SwingParameters, swept_level, HOUR_MS
 
-POLICY = 'DAILY_RECOVERY_V1'
+POLICY = 'DAILY_RECOVERY_V4_WICK_SWING'
 RECOVERY, BOUNCE = 'DAILY_RECOVERY', 'DAILY_200_BOUNCE'
 STAGES = (RECOVERY, BOUNCE)
 
@@ -41,9 +43,11 @@ def structures(symbol, daily, config):
     latest, previous = daily[-1], daily[-2]
     closes = [r.close for r in daily]
     s200 = sma(closes, 200)
-    window = daily[-25:-4]  # 4..24 trading bars before the signal, inclusive
-    low = min(r.low for r in window)
-    anchor = next(r for r in reversed(window) if r.low == low)
+    window = daily[-25:-4]  # Confirmed pivots 4..24 trading bars before signal.
+    # Synthetic time maps contiguous trading sessions (weekends/holidays excluded).
+    adapted=[SimpleNamespace(time=i*HOUR_MS,open=b.open,high=b.high,low=b.low,close=b.close)
+             for i,b in enumerate(daily)]
+    level,reason=swept_level(adapted,p=SwingParameters())
     slope = (latest.close-daily[-201].close)/200
     found, reasons = [], {}
 
@@ -54,11 +58,21 @@ def structures(symbol, daily, config):
                           evidence=dict(policy=POLICY, daily_basis_date=latest.timestamp.date().isoformat(),
                                         daily_close=latest.close, sma200=s200[-1], **evidence))
 
-    reason = ('NO_LOW_SWEEP_RECLAIM' if not latest.low < low < latest.close else
-              'SMA200_NOT_RISING' if slope <= 0 else 'QUALIFIED')
+    if level is not None and slope<=0:
+        reason='SMA200_NOT_RISING'
     reasons[RECOVERY] = reason
     if reason == 'QUALIFIED':
-        found.append(event(RECOVERY, support=low, support_date=anchor.timestamp.date().isoformat(), sma200_slope=slope))
+        anchor=daily[level['anchor_ms']//HOUR_MS]
+        level=dict(level,anchor_date=anchor.timestamp.date().isoformat(),
+                   confirmation_date=daily[level['confirmed_ms']//HOUR_MS-1].timestamp.date().isoformat())
+        # Do not persist synthetic trading-index timestamps as if they were real UTC.
+        level['anchor_index']=level.pop('anchor_ms')//HOUR_MS
+        level['confirmation_index']=level.pop('confirmed_ms')//HOUR_MS-1
+        found.append(event(RECOVERY, support=level['price'], support_date=anchor.timestamp.date().isoformat(),
+                           signal_open=latest.open, signal_high=latest.high, signal_low=latest.low,
+                           lookback_bars=24,anchor_min_age_bars=4,liquidity_level=level,
+                           window_start=window[0].timestamp.date().isoformat(),
+                           window_end=window[-1].timestamp.date().isoformat(), sma200_slope=slope))
 
     near = float(config.get('near_sma200_fraction', .003))
     if not math.isfinite(near) or not 0 <= near <= .01:
