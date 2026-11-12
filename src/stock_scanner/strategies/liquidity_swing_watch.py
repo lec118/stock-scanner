@@ -52,10 +52,37 @@ def intact_levels(bars, *, short=False, p=Parameters()):
         if any((x.high > price or x.close >= price) if short
                else (x.low < price or x.close <= price) for x in bars[i+1:signal_index]):
             continue
-        levels.append(dict(level_policy=POLICY, price=price, anchor_ms=b.time,
-            confirmed_ms=bars[i+p.radius].time+HOUR_MS, anchor_open=b.open, anchor_high=b.high,
-            anchor_low=b.low, anchor_close=b.close, side='HIGH' if short else 'LOW'))
+        levels.append(_level(bars, i, p, short))
     return (levels, 'QUALIFIED') if levels else (None, 'NO_INTACT_SWING')
+
+
+def _level(bars, i, p, short):
+    b=bars[i]
+    return dict(level_policy=POLICY, price=b.high if short else b.low, anchor_ms=b.time,
+        confirmed_ms=bars[i+p.radius].time+HOUR_MS, anchor_open=b.open, anchor_high=b.high,
+        anchor_low=b.low, anchor_close=b.close, side='HIGH' if short else 'LOW')
+
+
+def window_extreme_sweep(bars, *, short=False, p=Parameters()):
+    """Original rule: the last bar wicks through the window's absolute extreme and closes back inside.
+
+    Unlike swept_level this does not look at the bars after the window, so an
+    extreme already pierced in the last few bars can fire again (a re-sweep).
+    Callers opt in explicitly; it is not part of the swing-failure rule.
+    """
+    if not valid_parameters(p):
+        return None, 'INVALID_LEVEL_PARAMETERS'
+    signal_index = len(bars)-1
+    if signal_index < p.max_age+p.radius:
+        return None, 'SHORT_LEVEL_HISTORY'
+    window = range(signal_index-p.max_age, signal_index-p.min_age+1)
+    # Newest bar on equal prices; a zero-range bar is invalid data, not a level.
+    i = min(window, key=lambda k: (-bars[k].high if short else bars[k].low, -k))
+    b, anchor = bars[-1], bars[i]
+    price = anchor.high if short else anchor.low
+    if anchor.high <= anchor.low or not wick_contains_level(b.open,b.high,b.low,b.close,price,short=short):
+        return None, 'NO_WINDOW_EXTREME_SWEEP'
+    return dict(_level(bars, i, p, short), kind='WINDOW_EXTREME'), 'QUALIFIED'
 
 
 def swept_level(bars, *, short=False, p=Parameters()):

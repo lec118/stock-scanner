@@ -47,6 +47,22 @@ class SwingTests(unittest.TestCase):
         flat=bars();flat[-8].open=flat[-8].high=flat[-8].close=100  # zero-range bar is invalid data
         self.assertEqual(core.swept_level(flat)[1],'NO_INTACT_SWING')
 
+    def test_window_extreme_resweep_is_opt_in_and_symmetric(self):
+        data=bars();data[-2].low=98  # pierced one bar ago: spent as a swing
+        for short,rows in ((False,data),(True,mirror(data))):
+            self.assertEqual(core.swept_level(rows,short=short)[1],'NO_INTACT_SWING')
+            level,reason=core.window_extreme_sweep(rows,short=short)
+            self.assertEqual((reason,level['price'],level['kind']),('QUALIFIED',140 if short else 100,'WINDOW_EXTREME'))
+            record=dict(liquidity_level=level,evaluated_bar_ms=229*H,
+                        **{'resistance' if short else 'support':level['price']})
+            self.assertTrue(core.evidence_valid(record,short=short))
+        deeper=bars();deeper[-20].low=90  # the window low is 90; the wick only reaches 99
+        self.assertEqual(core.window_extreme_sweep(deeper)[1],'NO_WINDOW_EXTREME_SWEEP')
+        for age in (3,25):  # outside the 4..24 window
+            self.assertIsNone(core.window_extreme_sweep(bars(age))[0])
+        self.assertEqual(core.window_extreme_sweep(bars()[-20:])[1],'SHORT_LEVEL_HISTORY')
+        self.assertEqual(core.window_extreme_sweep(bars(),p=replace(core.Parameters(),radius=0))[1],'INVALID_LEVEL_PARAMETERS')
+
     def test_prior_breach_consumed_and_restart_cannot_rearm(self):
         for close in (110.,99.):
             data=bars();data[-2].low=98;data[-2].close=close
