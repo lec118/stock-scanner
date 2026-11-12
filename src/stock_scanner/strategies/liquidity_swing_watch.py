@@ -1,104 +1,78 @@
-"""Causal, symmetric swing/reaction levels. OHLC proxies, not actual resting orders."""
+"""Causal, symmetric swing-failure levels. OHLC proxies, not actual resting orders.
+
+Two rules only: (1) a three-bar swing confirmed by the close of the bar after it,
+(2) a later bar pierces that swing with its wick and closes back inside.
+"""
 from dataclasses import dataclass
-import math
 
 # Standalone core also vendored by stock_scanner. Stock adapters use sequential
 # trading-bar indices on this synthetic clock; never calendar-day subtraction.
 HOUR_MS = 3_600_000
 
 
-def atr(bars):
-    tail=bars[-15:]
-    if len(tail)<15:return 0.
-    return math.fsum(max(b.high-b.low,abs(b.high-a.close),abs(b.low-a.close))
-                     for a,b in zip(tail,tail[1:]))/14
-
-
 def wick_contains_level(opening, high, low, close, price, *, short=False):
     return max(opening,close)<price<high if short else low<price<min(opening,close)
 
-POLICY = 'SWING_REACTION_LEVEL_V2'
+POLICY = 'SWING_FAILURE_LEVEL_V3'
 
 
 @dataclass(frozen=True)
 class Parameters:
     min_age: int = 4
     max_age: int = 24
-    radius: int = 2
-    min_reaction_atr: float = .5
-    cluster_atr: float = .15
+    radius: int = 1
 
 
 def valid_parameters(p):
     return (isinstance(p, Parameters)
             and all(type(v) is int for v in (p.min_age, p.max_age, p.radius))
-            and 1 <= p.radius <= 4 and p.radius+1 <= p.min_age <= p.max_age <= 168
-            and all(type(v) in (int, float) and math.isfinite(v)
-                    for v in (p.min_reaction_atr, p.cluster_atr))
-            and 0 < p.min_reaction_atr <= 3
-            and 0 <= p.cluster_atr <= .5)
+            and 1 <= p.radius <= 4 and p.radius+1 <= p.min_age <= p.max_age <= 168)
 
 
-def select_level(bars, *, short=False, p=Parameters()):
-    """Select BEFORE inspecting the signal: nearest intact level to previous close.
+def intact_levels(bars, *, short=False, p=Parameters()):
+    """Every confirmed swing in the window that no later closed bar has breached.
 
-    Anchor confirmation and reaction use only radius following CLOSED bars.
-    First subsequent breach consumes a level, even if another gate rejected it.
-    Equal/near anchors are grouped deterministically, taking the outer extreme.
+    The swing bar's extreme must be strictly beyond its neighbours on both sides;
+    the right-hand neighbours are CLOSED bars before the signal. Candle shape and
+    follow-through size are not judged. A swing already pierced or closed through
+    is spent: its stops were taken, so it cannot fire again after a restart.
     """
     if not valid_parameters(p):
         return None, 'INVALID_LEVEL_PARAMETERS'
     signal_index = len(bars)-1
-    if signal_index < p.max_age+p.radius+14:
+    if signal_index < p.max_age+p.radius:
         return None, 'SHORT_LEVEL_HISTORY'
-    candidates = []
+    levels = []
     for i in range(signal_index-p.max_age, signal_index-p.min_age+1):
         b=bars[i]
-        left, right=bars[i-p.radius:i], bars[i+1:i+p.radius+1]
         price=b.high if short else b.low
-        values=[x.high if short else x.low for x in left+right]
-        # Allow equal-low/high clusters, but not a wholly flat plateau.
-        pivot=(price >= max(values) and price > min(values) if short
-               else price <= min(values) and price < max(values))
-        # Candle shape is not judged: the level must be a confirmed swing that
-        # price actually closed away from (reaction gate below).
-        if not pivot or b.high <= b.low:
+        neighbours=[x.high if short else x.low for x in bars[i-p.radius:i]+bars[i+1:i+p.radius+1]]
+        if b.high <= b.low or not all(price > v if short else price < v for v in neighbours):
             continue
-        scale=atr(bars[:i+1])
-        response=min(x.close for x in right) if short else max(x.close for x in right)
-        reaction=b.close-response if short else response-b.close
-        if scale <= 0 or reaction < scale*p.min_reaction_atr:
-            continue
-        # Never revive a previously swept/broken level after a filter failure or restart.
-        intervening=bars[i+1:signal_index]
         if any((x.high > price or x.close >= price) if short
-               else (x.low < price or x.close <= price) for x in intervening):
+               else (x.low < price or x.close <= price) for x in bars[i+1:signal_index]):
             continue
-        candidates.append(dict(level_policy=POLICY, price=price, anchor_ms=b.time,
-            confirmed_ms=right[-1].time+HOUR_MS, anchor_open=b.open, anchor_high=b.high,
-            anchor_low=b.low, anchor_close=b.close,
-            reaction_close=response, reaction_atr=reaction/scale, atr=scale,
-            side='HIGH' if short else 'LOW'))
-    if not candidates:
-        return None, 'NO_INTACT_SWING'
-    # Deterministic fixed-representative grouping, no chaining distant levels together.
-    groups=[]
-    for c in sorted(candidates,key=lambda c: (-c['price'] if short else c['price'], -c['anchor_ms'])):
-        if not any(abs(c['price']-g['price']) <= p.cluster_atr*g['atr'] for g in groups):
-            groups.append(c)
-    previous_close=bars[-2].close
-    chosen=min(groups,key=lambda c:(abs(previous_close-c['price']),-c['anchor_ms']))
-    return dict(chosen, candidate_count=len(candidates), distinct_levels=len(groups)), 'QUALIFIED'
+        levels.append(dict(level_policy=POLICY, price=price, anchor_ms=b.time,
+            confirmed_ms=bars[i+p.radius].time+HOUR_MS, anchor_open=b.open, anchor_high=b.high,
+            anchor_low=b.low, anchor_close=b.close, side='HIGH' if short else 'LOW'))
+    return (levels, 'QUALIFIED') if levels else (None, 'NO_INTACT_SWING')
 
 
 def swept_level(bars, *, short=False, p=Parameters()):
-    level,reason=select_level(bars,short=short,p=p)
-    if level is None:
+    """Swing failure on the last bar: wick through any intact swing, close back inside.
+
+    When one bar takes several swings, report the outermost (deepest stops taken),
+    newest on equal prices. The choice is deterministic and adds no extra gate.
+    """
+    levels,reason=intact_levels(bars,short=short,p=p)
+    if levels is None:
         return None,reason
     b=bars[-1]
-    if not wick_contains_level(b.open,b.high,b.low,b.close,level['price'],short=short):
-        return None,'NO_SELECTED_LEVEL_WICK_SWEEP'
-    return level,'QUALIFIED'
+    swept=[x for x in levels if wick_contains_level(b.open,b.high,b.low,b.close,x['price'],short=short)]
+    if not swept:
+        return None,'NO_SWING_WICK_SWEEP'
+    chosen=min(swept,key=lambda x:(-x['price'] if short else x['price'],-x['anchor_ms']))
+    return dict(chosen,candidate_count=len(levels),swept_count=len(swept)),'QUALIFIED'
 
 
 def evidence_valid(record, *, short=False):
@@ -106,8 +80,8 @@ def evidence_valid(record, *, short=False):
     e=record.get('liquidity_level')
     if not isinstance(e,dict) or e.get('level_policy')!=POLICY or e.get('side')!=('HIGH' if short else 'LOW'):
         return False
-    keys=('price','anchor_open','anchor_high','anchor_low','anchor_close','reaction_close','atr')
-    if not all(type(e.get(k)) in (int,float) and math.isfinite(e[k]) and e[k]>0 for k in keys):
+    keys=('price','anchor_open','anchor_high','anchor_low','anchor_close')
+    if not all(type(e.get(k)) in (int,float) and e[k]==e[k] and 0<e[k]<float('inf') for k in keys):
         return False
     anchor,confirmed,signal=e.get('anchor_ms'),e.get('confirmed_ms'),record.get('evaluated_bar_ms')
     if not all(type(v) is int and v%HOUR_MS==0 for v in (anchor,confirmed,signal)):
@@ -119,7 +93,5 @@ def evidence_valid(record, *, short=False):
     o,h,l,c=(e[k] for k in ('anchor_open','anchor_high','anchor_low','anchor_close'))
     if not l<=min(o,c)<=max(o,c)<=h or h==l:
         return False
-    reaction=c-e['reaction_close'] if short else e['reaction_close']-c
     return (e['price']==(h if short else l)
-            and e['price']==record.get('resistance' if short else 'support')
-            and reaction>=e['atr']*p.min_reaction_atr)
+            and e['price']==record.get('resistance' if short else 'support'))

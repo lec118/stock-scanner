@@ -59,7 +59,7 @@ class DailyRecoveryTests(unittest.TestCase):
             for opening in (99.5,100):
                 rows=daily(symbol); rows[-1]=replace(rows[-1],open=opening)
                 self.assertEqual(rule.structures(symbol,rows,{})[1][rule.RECOVERY],
-                                 'NO_SELECTED_LEVEL_WICK_SWEEP')
+                                 'NO_SWING_WICK_SWEEP')
 
     def test_trading_bars_not_calendar_days_and_confirmed_anchor(self):
         rows=daily()
