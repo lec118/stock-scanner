@@ -11,7 +11,7 @@ from stock_scanner.models import Evaluation
 from stock_scanner.strategies.common import krx_tick_size
 from stock_scanner.strategies.liquidity_swing_watch import Parameters as SwingParameters, swept_level, HOUR_MS
 
-POLICY = 'DAILY_RECOVERY_V4_WICK_SWING'
+POLICY = 'DAILY_RECOVERY_V5_SWING_REACTION'
 RECOVERY, BOUNCE = 'DAILY_RECOVERY', 'DAILY_200_BOUNCE'
 STAGES = (RECOVERY, BOUNCE)
 

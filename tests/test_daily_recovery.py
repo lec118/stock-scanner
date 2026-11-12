@@ -85,7 +85,7 @@ class DailyRecoveryTests(unittest.TestCase):
             rows[-3]=replace(rows[-3],low=17500)
             rows[-1]=replace(rows[-1],open=20150,high=20400,low=19320,close=19570)
             found,reasons=rule.structures(symbol,rows,{})
-            self.assertEqual(reasons[rule.RECOVERY],'NO_INTACT_WICK_SWING')
+            self.assertEqual(reasons[rule.RECOVERY],'NO_INTACT_SWING')
             self.assertNotIn(rule.RECOVERY,[r.stage for r in found])
 
     def test_strict_recovery_boundaries_no_stack_required(self):

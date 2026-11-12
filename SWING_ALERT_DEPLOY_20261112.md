@@ -21,3 +21,8 @@
 - 압축 파일: D:\codex-test-temp\stock_scanner_swing_20261112.tar.gz
 - 포함: src, tests, config, scripts, DEPLOY, README.md, pyproject.toml, .env.example, 이 문서. .env·운영 상태·데이터·.venv·Git 제외.
 - 기존 VPS 경로 /root/stock_scanner, 서비스 stock-scanner 사용. 업로드 후 소스 백업, 서비스 중지, 압축 해제, bash ./DEPLOY 순으로 수행. DEPLOY 실패 시 서비스를 성공으로 오인하지 말고 로그 확인.
+
+## 추가 변경(같은 날): 기준 봉 꼬리 조건 삭제
+- 정책 `DAILY_RECOVERY_V5_SWING_REACTION`, 코어 `SWING_REACTION_LEVEL_V2`. 기준 봉의 아래꼬리>=범위35%·몸통 이상 조건을 삭제하고 확정 스윙 + 이후2봉 종가 반등>=0.5 ATR만 요구. 나머지 조건(4~24거래일, 소진, 묶기, 가장 가까운 기준, 신호봉 꼬리 스윕, SMA200 상승, 시간봉 EMA9)은 유지.
+- 일봉은 긴 꼬리가 드물어 기존 조건에서 확정 스윙의 약 63%가 꼬리 조건으로 탈락했음. KRX 138종목 캐시 일봉 비교에서 신호 663->1,687건(시간봉 필터 전), 10봉 뒤 평균 +0.28->+0.36 ATR. 수익성 입증 아님, 알림 수 증가를 전제로 함.
+- 새 정책 키라 배포 당일 기준 보고서가 1회 추가될 수 있음.

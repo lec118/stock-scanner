@@ -32,16 +32,22 @@ class SwingTests(unittest.TestCase):
         for age in (2,3,4,24,25):
             self.assertEqual(core.swept_level(bars(age))[0] is not None,age in (4,24))
 
-    def test_wick_and_actual_reaction_required(self):
+    def test_anchor_shape_not_judged_but_actual_reaction_required(self):
+        # A full-body anchor with no lower wick is still a level once price reacts.
         no_wick=bars();no_wick[-8].open=100;no_wick[-8].close=101
+        level,reason=core.swept_level(no_wick)
+        self.assertEqual((reason,level['price']),('QUALIFIED',100))
+        self.assertNotIn('wick_fraction',level)
+        self.assertFalse(hasattr(core.Parameters(),'min_wick_fraction'))
         no_reaction=bars();no_reaction[-7].close=no_reaction[-6].close=108.1
-        for data in (no_wick,no_reaction):
-            self.assertEqual(core.swept_level(data)[1],'NO_INTACT_WICK_SWING')
+        self.assertEqual(core.swept_level(no_reaction)[1],'NO_INTACT_SWING')
+        flat=bars();flat[-8].open=flat[-8].high=flat[-8].close=100  # zero-range bar is invalid data
+        self.assertEqual(core.swept_level(flat)[1],'NO_INTACT_SWING')
 
     def test_prior_breach_consumed_and_restart_cannot_rearm(self):
         for close in (110.,99.):
             data=bars();data[-2].low=98;data[-2].close=close
-            self.assertEqual(core.swept_level(data)[1],'NO_INTACT_WICK_SWING')
+            self.assertEqual(core.swept_level(data)[1],'NO_INTACT_SWING')
         data=bars()
         self.assertEqual(core.swept_level(data),core.swept_level(data))
         data.append(B(time=230*H,open=108.,high=111.,low=98.,close=110.,volume=100.))

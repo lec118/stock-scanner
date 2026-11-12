@@ -1,4 +1,4 @@
-"""Causal, symmetric wick/reaction levels. OHLC proxies, not actual resting orders."""
+"""Causal, symmetric swing/reaction levels. OHLC proxies, not actual resting orders."""
 from dataclasses import dataclass
 import math
 
@@ -17,7 +17,7 @@ def atr(bars):
 def wick_contains_level(opening, high, low, close, price, *, short=False):
     return max(opening,close)<price<high if short else low<price<min(opening,close)
 
-POLICY = 'WICK_REACTION_LEVEL_V1'
+POLICY = 'SWING_REACTION_LEVEL_V2'
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,6 @@ class Parameters:
     min_age: int = 4
     max_age: int = 24
     radius: int = 2
-    min_wick_fraction: float = .35
     min_reaction_atr: float = .5
     cluster_atr: float = .15
 
@@ -35,13 +34,9 @@ def valid_parameters(p):
             and all(type(v) is int for v in (p.min_age, p.max_age, p.radius))
             and 1 <= p.radius <= 4 and p.radius+1 <= p.min_age <= p.max_age <= 168
             and all(type(v) in (int, float) and math.isfinite(v)
-                    for v in (p.min_wick_fraction, p.min_reaction_atr, p.cluster_atr))
-            and .1 <= p.min_wick_fraction <= .8 and 0 < p.min_reaction_atr <= 3
+                    for v in (p.min_reaction_atr, p.cluster_atr))
+            and 0 < p.min_reaction_atr <= 3
             and 0 <= p.cluster_atr <= .5)
-
-
-def _wick(bar, short):
-    return bar.high-max(bar.open, bar.close) if short else min(bar.open, bar.close)-bar.low
 
 
 def select_level(bars, *, short=False, p=Parameters()):
@@ -65,9 +60,9 @@ def select_level(bars, *, short=False, p=Parameters()):
         # Allow equal-low/high clusters, but not a wholly flat plateau.
         pivot=(price >= max(values) and price > min(values) if short
                else price <= min(values) and price < max(values))
-        span=b.high-b.low
-        wick=_wick(b,short)
-        if not pivot or span <= 0 or wick < span*p.min_wick_fraction or wick < abs(b.close-b.open):
+        # Candle shape is not judged: the level must be a confirmed swing that
+        # price actually closed away from (reaction gate below).
+        if not pivot or b.high <= b.low:
             continue
         scale=atr(bars[:i+1])
         response=min(x.close for x in right) if short else max(x.close for x in right)
@@ -81,11 +76,11 @@ def select_level(bars, *, short=False, p=Parameters()):
             continue
         candidates.append(dict(level_policy=POLICY, price=price, anchor_ms=b.time,
             confirmed_ms=right[-1].time+HOUR_MS, anchor_open=b.open, anchor_high=b.high,
-            anchor_low=b.low, anchor_close=b.close, wick_fraction=wick/span,
+            anchor_low=b.low, anchor_close=b.close,
             reaction_close=response, reaction_atr=reaction/scale, atr=scale,
             side='HIGH' if short else 'LOW'))
     if not candidates:
-        return None, 'NO_INTACT_WICK_SWING'
+        return None, 'NO_INTACT_SWING'
     # Deterministic fixed-representative grouping, no chaining distant levels together.
     groups=[]
     for c in sorted(candidates,key=lambda c: (-c['price'] if short else c['price'], -c['anchor_ms'])):
@@ -124,9 +119,7 @@ def evidence_valid(record, *, short=False):
     o,h,l,c=(e[k] for k in ('anchor_open','anchor_high','anchor_low','anchor_close'))
     if not l<=min(o,c)<=max(o,c)<=h or h==l:
         return False
-    wick=h-max(o,c) if short else min(o,c)-l
     reaction=c-e['reaction_close'] if short else e['reaction_close']-c
     return (e['price']==(h if short else l)
             and e['price']==record.get('resistance' if short else 'support')
-            and wick>=(h-l)*p.min_wick_fraction and wick>=abs(c-o)
             and reaction>=e['atr']*p.min_reaction_atr)
