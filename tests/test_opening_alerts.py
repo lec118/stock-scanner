@@ -54,7 +54,7 @@ class OpeningTests(unittest.TestCase):
         self.assertEqual(self.sender.send.call_count,1)
         message=self.sender.send.call_args.args[0]
         self.assertIn('조건 부합 종목 0건',message)
-        self.assertIn('전 거래일 확정봉 기준',message)
+        self.assertIn('유동성',message)
 
     def test_old_policy_batch_is_not_replayed_after_rule_correction(self):
         from stock_scanner.storage import Store
@@ -110,7 +110,7 @@ class OpeningTests(unittest.TestCase):
             self.assertTrue(self.runner()())
         self.assertEqual(self.sender.send.call_count,1)  # one bundled report only
         message=self.sender.send.call_args.args[0]
-        self.assertIn('회복 · 1건',message)
+        self.assertIn('유동성',message)
         self.assertIn('Test (TEST)',message)
         self.assertIn('"already_sent": 1',self.output.getvalue())
 

@@ -224,7 +224,7 @@ maximum_chase_pct = 0.01
 enabled = true
 candidate_alerts = true
 entry_alerts = true
-heartbeat_enabled = true
+heartbeat_enabled = false
 parse_mode = "HTML"
 
 [scanner_us]
@@ -278,6 +278,12 @@ enabled = true
 near_sma200_fraction = 0.003
 # US tick is not supplied by the reader: strict engulfing by default.
 us_tick_size = 0.0
+
+[ema30_rise]
+enabled = true
+min_day_change = 0.04
+max_day_change = 0.07
+rising_bars = 3
 
 [opening_alerts]
 enabled = true

@@ -161,6 +161,26 @@ class HourlyConfirmationTests(unittest.TestCase):
                     rows[:-1]+[replace(rows[-1],close=float('nan'))]):
             with self.assertRaises(DataUnavailable):rule.hourly_confirmation(KR,bad,data)
 
+    def test_hourly_sma20_must_be_strictly_rising_even_when_close_above_ema9(self):
+        data=daily()
+        # Last close bounces above EMA9, but the bar 20 hours ago was higher (falling SMA20) or equal (flat SMA20).
+        for old_close in (103.5, 102.5):
+            rows=hourly()
+            rows=[replace(r,open=102.0,close=102.0,high=104.0,low=99.0) for r in rows]
+            rows[-21]=replace(rows[-21],open=old_close,close=old_close)
+            rows[-1]=replace(rows[-1],open=102.0,close=102.5)
+            res=rule.hourly_confirmation(KR,rows,data)
+            self.assertGreater(res['close'],res['ema9'])
+            self.assertFalse(res['qualified'])
+            self.assertEqual(res['reason'],'SMA20_NOT_RISING')
+        # Strictly above the close 20 hours ago passes.
+        rows=[replace(r,open=102.0,close=102.0,high=104.0,low=99.0) for r in hourly()]
+        rows[-1]=replace(rows[-1],open=102.0,close=102.5)
+        res=rule.hourly_confirmation(KR,rows,data)
+        self.assertTrue(res['qualified'])
+        self.assertEqual(res['reason'],'QUALIFIED')
+        self.assertGreater(res['sma20_slope'],0)
+
     def test_zero_hourly_volume_does_not_change_price_only_ema_gate(self):
         rows = hourly()
         self.assertEqual(rule.hourly_confirmation(KR, rows, daily()),

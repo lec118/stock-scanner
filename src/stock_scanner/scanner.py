@@ -21,7 +21,7 @@ from stock_scanner.strategies import (
     weekly_watch,
 )
 from stock_scanner.universe import get_stock_sector
-from stock_scanner.strategies import daily_recovery
+from stock_scanner.strategies import daily_recovery, ema30_rise_watch
 from stock_scanner.data.closed_hourly import expected_session, is_us
 
 
@@ -42,12 +42,19 @@ def scan_recovery_symbol(symbol, provider, store, settings, now):
     if results:
         hourly = provider.hourly_bars(symbol, day)
         context = daily_recovery.hourly_confirmation(symbol, hourly, daily)
-        reasons['hourly'] = 'QUALIFIED' if context['qualified'] else 'CLOSE_NOT_ABOVE_EMA9'
+        reasons['hourly'] = context.get('reason', 'QUALIFIED' if context['qualified'] else 'CLOSE_NOT_ABOVE_EMA9')
         if not context['qualified']:
             results = []
     for result in results:
         result.evidence['hourly'] = context
         store.record_evaluation(result)
+    ema30_cfg = settings.get('ema30_rise', {})
+    if ema30_cfg.get('enabled', True):
+        ema30_event, ema30_reason = ema30_rise_watch.evaluate(symbol, daily, ema30_cfg)
+        reasons[ema30_rise_watch.STAGE] = ema30_reason
+        if ema30_event is not None:
+            store.record_evaluation(ema30_event)
+            results.append(ema30_event)
     print(json.dumps({'symbol':symbol.code, 'policy':daily_recovery.POLICY,
                       'basis_date':str(day), 'reasons':reasons}, ensure_ascii=False))
     return results

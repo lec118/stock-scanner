@@ -35,18 +35,18 @@ class BatchTests(unittest.TestCase):
         return [SimpleNamespace(symbol=Symbol(f'TEST{i}',f'종목{i}','NYSE'),
                                 stage='DAILY_200_BOUNCE' if i%2 else 'DAILY_RECOVERY') for i in range(count)]
 
-    def test_normal_list_is_one_message_with_both_groups(self):
+    def test_normal_list_is_one_message_with_liquidity_only(self):
         pages=render_candidate_batch('US','2026-11-11',self.rows(9),120,118)
         self.assertEqual(len(pages),1)
-        self.assertIn('회복 · 5건',pages[0])
-        self.assertIn('200반등 · 4건',pages[0])
-        self.assertEqual(pages[0].count('<a href='),9)
+        self.assertIn('유동성',pages[0])
+        self.assertNotIn('200반등',pages[0])  # hidden, like the crypto bot
+        self.assertEqual(pages[0].count('<a href='),5)
         self.assertIn('일부 종목 데이터 미확인',pages[0])
 
     def test_large_list_splits_without_cutting_links_or_dropping_candidates(self):
         pages=render_candidate_batch('US','2026-11-11',self.rows(120),120,120)
         self.assertGreater(len(pages),1)
-        self.assertEqual(sum(page.count('<a href=') for page in pages),120)
+        self.assertEqual(sum(page.count('<a href=') for page in pages),60)
         for page in pages:
             self.assertLess(len(page.encode('utf-16-le'))//2,4096)
             self.assertEqual(page.count('<a href='),page.count('</a>'))

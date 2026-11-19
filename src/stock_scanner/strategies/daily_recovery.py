@@ -11,7 +11,7 @@ from stock_scanner.models import Evaluation
 from stock_scanner.strategies.common import krx_tick_size
 from stock_scanner.strategies.liquidity_swing_watch import Parameters as SwingParameters, swept_level, HOUR_MS
 
-POLICY = 'DAILY_RECOVERY_V6_SWING_FAILURE'
+POLICY = 'DAILY_RECOVERY_V7_HOURLY_SMA20_SLOPE'
 RECOVERY, BOUNCE = 'DAILY_RECOVERY', 'DAILY_200_BOUNCE'
 STAGES = (RECOVERY, BOUNCE)
 
@@ -126,6 +126,13 @@ def hourly_confirmation(symbol, rows, daily, *, minimum=30):
     if any(r.low < signal.low*.9999 or r.high > signal.high*1.0001
            for r in selected if r.timestamp.astimezone(market_zone(symbol)).date() == day):
         raise DataUnavailable('DAILY_HOURLY_PRICE_MISMATCH')
-    fast = ema([r.close for r in selected[-minimum:]], 9)[-1]
-    return dict(qualified=selected[-1].close > fast, close=selected[-1].close, ema9=fast,
+    closes = [r.close for r in selected[-minimum:]]
+    fast = ema(closes, 9)[-1]
+    sma20 = sum(closes[-20:]) / 20
+    sma20_previous = sum(closes[-21:-1]) / 20
+    sma20_slope = (closes[-1] - closes[-21]) / 20
+    reason = ('CLOSE_NOT_ABOVE_EMA9' if selected[-1].close <= fast
+              else 'SMA20_NOT_RISING' if sma20_slope <= 0 else 'QUALIFIED')
+    return dict(qualified=reason == 'QUALIFIED', reason=reason, close=selected[-1].close,
+                ema9=fast, sma20=sma20, sma20_previous=sma20_previous, sma20_slope=sma20_slope,
                 bar_start=last_start.isoformat(), confirmed_at=(last_start+timedelta(hours=1)).isoformat())

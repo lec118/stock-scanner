@@ -63,28 +63,6 @@ def _level(bars, i, p, short):
         anchor_low=b.low, anchor_close=b.close, side='HIGH' if short else 'LOW')
 
 
-def window_extreme_sweep(bars, *, short=False, p=Parameters()):
-    """Original rule: the last bar wicks through the window's absolute extreme and closes back inside.
-
-    Unlike swept_level this does not look at the bars after the window, so an
-    extreme already pierced in the last few bars can fire again (a re-sweep).
-    Callers opt in explicitly; it is not part of the swing-failure rule.
-    """
-    if not valid_parameters(p):
-        return None, 'INVALID_LEVEL_PARAMETERS'
-    signal_index = len(bars)-1
-    if signal_index < p.max_age+p.radius:
-        return None, 'SHORT_LEVEL_HISTORY'
-    window = range(signal_index-p.max_age, signal_index-p.min_age+1)
-    # Newest bar on equal prices; a zero-range bar is invalid data, not a level.
-    i = min(window, key=lambda k: (-bars[k].high if short else bars[k].low, -k))
-    b, anchor = bars[-1], bars[i]
-    price = anchor.high if short else anchor.low
-    if anchor.high <= anchor.low or not wick_contains_level(b.open,b.high,b.low,b.close,price,short=short):
-        return None, 'NO_WINDOW_EXTREME_SWEEP'
-    return dict(_level(bars, i, p, short), kind='WINDOW_EXTREME'), 'QUALIFIED'
-
-
 def swept_level(bars, *, short=False, p=Parameters()):
     """Swing failure on the last bar: wick through any intact swing, close back inside.
 

@@ -168,8 +168,11 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                 funnel["data_valid"] += 1
                 funnel["evaluations"] += len(results)
                 for result in results:
+                    if result.stage == "DAILY_200_BOUNCE":
+                        continue  # the 200 bounce is still evaluated but never alerted or listed
                     if result.stage in {
                         "CANDIDATE", "DAILY_MEDIUM_SWING", "DAILY_WATCH", "DAILY_RECOVERY", "DAILY_200_BOUNCE",
+                        "DAILY_EMA30_RISE",
                         "DAILY_COMPRESSION_WATCH", "DAILY_SPRING",
                         "WEEKLY_WATCH", "WEEKLY_COMPRESSION",
                         "MONTHLY_WATCH", "MONTHLY_COMPRESSION",
@@ -221,10 +224,12 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                 funnel['summary_delivery'] = 'WAITING_FOR_DATA_RETRY'
                 print(json.dumps(funnel, ensure_ascii=False), flush=True)
                 return False
-            if batch_candidates or telegram_config.get('heartbeat_enabled'):
-                pages = render_candidate_batch(market_tag, notification_day, list(batch_candidates.values()),
-                                               funnel['universe'], funnel['data_valid'],
-                                               filtered=funnel['filtered_alerts'])
+            # No page means nothing to show (no liquidity sweep today): stay silent.
+            pages = (render_candidate_batch(market_tag, notification_day, list(batch_candidates.values()),
+                                            funnel['universe'], funnel['data_valid'],
+                                            filtered=funnel['filtered_alerts'])
+                     if batch_candidates or telegram_config.get('heartbeat_enabled') else [])
+            if pages:
                 if sender:
                     delivery = send_batch(store, sender, batch_identity, pages)
                     funnel['summary_delivery'] = delivery['status']
