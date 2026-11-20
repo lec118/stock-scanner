@@ -281,9 +281,13 @@ us_tick_size = 0.0
 
 [ema30_rise]
 enabled = true
-min_day_change = 0.04
+min_day_change = 0.03
 max_day_change = 0.07
 rising_bars = 3
+max_spread = 0.002
+from_under = -0.003
+under_bars = 8
+max_gap = 0.05
 
 [opening_alerts]
 enabled = true
