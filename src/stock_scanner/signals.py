@@ -79,51 +79,82 @@ def _ema30_line_label(result: Evaluation, *, us: bool) -> str:
     return f'{price} · {pct}'
 
 
+def _rsi2_line_label(result: Evaluation, *, us: bool) -> str:
+    e = getattr(result, 'evidence', None)
+    if not isinstance(e, dict):
+        return 'RSI(2) 과매도'
+    d, pfx = (2, '$') if us else (0, '')
+    close = _number(e.get('daily_close'), d, pfx)
+    r2 = e.get('rsi2')
+    r2_txt = f'{r2:.1f}' if isinstance(r2, (int, float)) else '-'
+    s5 = _number(e.get('sma5'), d, pfx)
+    return f'{close} · RSI(2) {r2_txt} · 청산 SMA5 {s5}'
+
+
+def _turtle_line_label(result: Evaluation, *, us: bool) -> str:
+    e = getattr(result, 'evidence', None)
+    if not isinstance(e, dict):
+        return '20일 돌파'
+    d, pfx = (2, '$') if us else (0, '')
+    close = _number(e.get('daily_close'), d, pfx)
+    hi = _number(e.get('breakout_high'), d, pfx)
+    lo = _number(e.get('exit_low'), d, pfx)
+    return f'{close} · 20일고점 {hi} 돌파 · 청산 10일저점 {lo}'
+
+
 def render_candidate_batch(market, day, results, total, valid, *, filtered=0, max_units=3800):
     """Compact, linked candidate list; split only at whole lines if necessary."""
     market_label = '🇺🇸 미국' if market == 'US' else '🇰🇷 국내'
     us = market == 'US'
-    # Same card as the crypto bot: liquidity sweeps and EMA30 uptrend, one line per symbol.
-    # The 200 bounce is still evaluated upstream but no longer shown.
+
+    def item_line(row, detail):
+        name = html.escape(row.symbol.name[:100])
+        code = html.escape(row.symbol.code[:40])
+        url = html.escape(stock_url(row.symbol), quote=True)
+        return f'▫️ <a href="{url}">{name} ({code})</a> · {detail}'
+
+    rsi2_rows = sorted(
+        (r for r in results if r.stage == 'DAILY_RSI2_PULLBACK'),
+        key=lambda r: (r.evidence.get('rsi2', 99.0) if isinstance(getattr(r, 'evidence', None), dict) else 99.0,
+                       r.symbol.code),
+    )
+    turtle_rows = sorted((r for r in results if r.stage == 'DAILY_TURTLE_BREAKOUT'), key=lambda r: r.symbol.code)
     liquidity = sorted((r for r in results if r.stage == 'DAILY_RECOVERY'), key=lambda r: r.symbol.code)
     ema30_rows = sorted(
         (r for r in results if r.stage == 'DAILY_EMA30_RISE'),
         key=lambda r: (-(r.evidence.get('day_change', 0.0) if isinstance(getattr(r, 'evidence', None), dict) else 0.0),
                        r.symbol.code),
     )
-    if results and not liquidity and not ema30_rows:
+    groups = [
+        ('📉 RSI(2) 눌림목', [item_line(r, _rsi2_line_label(r, us=us)) for r in rsi2_rows],
+         '※ 매도: 일봉 종가 > SMA5 회복 (또는 최대 10거래일)'),
+        ('🐢 터틀 20일 돌파', [item_line(r, _turtle_line_label(r, us=us)) for r in turtle_rows],
+         '※ 매도: 일봉 종가 < 직전 10거래일 저점 이탈'),
+        ('🔵 유동성', [item_line(r, _swing_day_label(r)) for r in liquidity], None),
+        ('📈 EMA30 우상향', [item_line(r, _ema30_line_label(r, us=us)) for r in ema30_rows], None),
+    ]
+    active_groups = [(title, rows, note) for title, rows, note in groups if rows]
+    if results and not active_groups:
         return []  # only hidden rows: nothing to send
 
     lines = []
-    if liquidity and ema30_rows:
+    if len(active_groups) == 1:
+        title, rows, note = active_groups[0]
+        header = f'<b>{title}</b> · {market_label} {day}\n'
+        lines.extend(rows)
+        if note:
+            lines.append(note)
+    elif len(active_groups) > 1:
         header = f'<b>{market_label} {day}</b>\n'
-        lines.append('<b>🔵 유동성</b>')
-        for row in liquidity:
-            name = html.escape(row.symbol.name[:100])
-            code = html.escape(row.symbol.code[:40])
-            url = html.escape(stock_url(row.symbol), quote=True)
-            lines.append(f'▫️ <a href="{url}">{name} ({code})</a> · {_swing_day_label(row)}')
-        lines.append('')
-        lines.append('<b>📈 EMA30 우상향</b>')
-        for row in ema30_rows:
-            name = html.escape(row.symbol.name[:100])
-            code = html.escape(row.symbol.code[:40])
-            url = html.escape(stock_url(row.symbol), quote=True)
-            lines.append(f'▫️ <a href="{url}">{name} ({code})</a> · {_ema30_line_label(row, us=us)}')
-    elif ema30_rows:
-        header = f'<b>📈 EMA30 우상향</b> · {market_label} {day}\n'
-        for row in ema30_rows:
-            name = html.escape(row.symbol.name[:100])
-            code = html.escape(row.symbol.code[:40])
-            url = html.escape(stock_url(row.symbol), quote=True)
-            lines.append(f'▫️ <a href="{url}">{name} ({code})</a> · {_ema30_line_label(row, us=us)}')
+        for idx, (title, rows, note) in enumerate(active_groups):
+            if idx > 0:
+                lines.append('')
+            lines.append(f'<b>{title}</b>')
+            lines.extend(rows)
+            if note:
+                lines.append(note)
     else:
         header = f'<b>🔵 유동성</b> · {market_label} {day}\n'
-        for row in liquidity:
-            name = html.escape(row.symbol.name[:100])
-            code = html.escape(row.symbol.code[:40])
-            url = html.escape(stock_url(row.symbol), quote=True)
-            lines.append(f'▫️ <a href="{url}">{name} ({code})</a> · {_swing_day_label(row)}')
     if not results:  # heartbeat only; with the heartbeat off an empty day sends nothing
         if valid == 0:
             lines.append('⚠️ 스캔 대상 없음' if total == 0 else '⚠️ 시세 데이터 수집·검증 실패')
@@ -194,7 +225,30 @@ def render_ema30_rise(result: Evaluation) -> str:
     ])
 
 
+def render_major_daily(result: Evaluation) -> str:
+    symbol = result.symbol
+    us = symbol.market.upper() in ('NASDAQ', 'NYSE', 'AMEX')
+    if result.stage == 'DAILY_RSI2_PULLBACK':
+        title = '📉 RSI(2) 눌림목 · 일봉'
+        detail = _rsi2_line_label(result, us=us)
+        exit_rule = '• 매도 기준: 일봉 종가 > SMA5 회복 (또는 최대 10거래일)'
+    else:
+        title = '🐢 터틀 20일 돌파 · 일봉'
+        detail = _turtle_line_label(result, us=us)
+        exit_rule = '• 매도 기준: 일봉 종가 < 직전 10거래일 저점 이탈'
+    return '\n'.join([
+        f'<b>{title}</b>',
+        f'<a href="{html.escape(stock_url(symbol), quote=True)}">{html.escape(symbol.name)} ({html.escape(symbol.code)})</a>',
+        f'• {"미국" if us else "국내"} · {result.signal_time:%Y-%m-%d} 확정 일봉',
+        f'• {detail}',
+        exit_rule,
+        '※ 차트 확인용 · 자동매매·손익 보장 없음',
+    ])
+
+
 def render_telegram(result: Evaluation) -> str:
+    if result.stage in {'DAILY_RSI2_PULLBACK', 'DAILY_TURTLE_BREAKOUT'}:
+        return render_major_daily(result)
     if result.stage == 'DAILY_EMA30_RISE':
         return render_ema30_rise(result)
     if result.stage in {'DAILY_RECOVERY', 'DAILY_200_BOUNCE'}:

@@ -30,6 +30,7 @@ from stock_scanner.telegram import TelegramSender, send_once, send_batch
 from stock_scanner.universe import NaverUniverseProvider, load_symbols, refresh_symbols_file
 from stock_scanner.universe_us import NaverUSUniverseProvider, refresh_us_symbols_file
 from stock_scanner.strategies.daily_recovery import POLICY as RECOVERY_POLICY
+from stock_scanner.strategies.major_daily import POLICY as MAJOR_DAILY_POLICY
 from stock_scanner.data.closed_hourly import expected_session
 
 KST = timezone(timedelta(hours=9), name="KST")
@@ -128,7 +129,8 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
         now_kst = datetime.now(KST)
         today = now_kst.date()
         notification_day = now_kst.astimezone(ZoneInfo('America/New_York')).date() if is_us and opening_alerts else today
-        batch_identity = f'OPENING_BATCH_V1:{RECOVERY_POLICY}:{market_tag}:{notification_day.isoformat()}'
+        batch_policy = MAJOR_DAILY_POLICY if settings.get('major_daily', {}).get('enabled', False) else RECOVERY_POLICY
+        batch_identity = f'OPENING_BATCH_V1:{batch_policy}:{market_tag}:{notification_day.isoformat()}'
         if opening_alerts and sender:
             pending = store.get_alert_batch(batch_identity)
             if pending is not None:
@@ -172,7 +174,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                         continue  # the 200 bounce is still evaluated but never alerted or listed
                     if result.stage in {
                         "CANDIDATE", "DAILY_MEDIUM_SWING", "DAILY_WATCH", "DAILY_RECOVERY", "DAILY_200_BOUNCE",
-                        "DAILY_EMA30_RISE",
+                        "DAILY_EMA30_RISE", "DAILY_RSI2_PULLBACK", "DAILY_TURTLE_BREAKOUT",
                         "DAILY_COMPRESSION_WATCH", "DAILY_SPRING",
                         "WEEKLY_WATCH", "WEEKLY_COMPRESSION",
                         "MONTHLY_WATCH", "MONTHLY_COMPRESSION",

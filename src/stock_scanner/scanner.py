@@ -21,7 +21,7 @@ from stock_scanner.strategies import (
     weekly_watch,
 )
 from stock_scanner.universe import get_stock_sector
-from stock_scanner.strategies import daily_recovery, ema30_rise_watch
+from stock_scanner.strategies import daily_recovery, ema30_rise_watch, major_daily
 from stock_scanner.data.closed_hourly import expected_session, is_us
 
 
@@ -37,25 +37,38 @@ def scan_recovery_symbol(symbol, provider, store, settings, now):
         print(json.dumps({'symbol':symbol.code, 'daily_recovery':'LOW_TURNOVER'}))
         return []
     store.upsert_bars(daily)
-    results, reasons = daily_recovery.structures(symbol, daily, config)
-    context = None
-    if results:
-        hourly = provider.hourly_bars(symbol, day)
-        context = daily_recovery.hourly_confirmation(symbol, hourly, daily)
-        reasons['hourly'] = context.get('reason', 'QUALIFIED' if context['qualified'] else 'CLOSE_NOT_ABOVE_EMA9')
-        if not context['qualified']:
-            results = []
-    for result in results:
-        result.evidence['hourly'] = context
-        store.record_evaluation(result)
+    results: list[Evaluation] = []
+    reasons: dict[str, Any] = {}
+    if config.get('liquidity_enabled', True):
+        rec_results, rec_reasons = daily_recovery.structures(symbol, daily, config)
+        reasons.update(rec_reasons)
+        context = None
+        if rec_results:
+            hourly = provider.hourly_bars(symbol, day)
+            context = daily_recovery.hourly_confirmation(symbol, hourly, daily)
+            reasons['hourly'] = context.get('reason', 'QUALIFIED' if context['qualified'] else 'CLOSE_NOT_ABOVE_EMA9')
+            if not context['qualified']:
+                rec_results = []
+        for result in rec_results:
+            result.evidence['hourly'] = context
+            store.record_evaluation(result)
+        results.extend(rec_results)
     ema30_cfg = settings.get('ema30_rise', {})
-    if ema30_cfg.get('enabled', True):
+    if ema30_cfg.get('enabled', False):
         ema30_event, ema30_reason = ema30_rise_watch.evaluate(symbol, daily, ema30_cfg)
         reasons[ema30_rise_watch.STAGE] = ema30_reason
         if ema30_event is not None:
             store.record_evaluation(ema30_event)
             results.append(ema30_event)
-    print(json.dumps({'symbol':symbol.code, 'policy':daily_recovery.POLICY,
+    major_cfg = settings.get('major_daily', {})
+    if major_cfg.get('enabled', False):
+        major_results, major_reasons = major_daily.evaluate_all(symbol, daily, major_cfg)
+        reasons.update(major_reasons)
+        for result in major_results:
+            store.record_evaluation(result)
+        results.extend(major_results)
+    active_policy = major_daily.POLICY if major_cfg.get('enabled', False) else daily_recovery.POLICY
+    print(json.dumps({'symbol':symbol.code, 'policy':active_policy,
                       'basis_date':str(day), 'reasons':reasons}, ensure_ascii=False))
     return results
 

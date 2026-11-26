@@ -275,12 +275,13 @@ minimum_signal_value_ratio = 1.50
 
 [daily_recovery]
 enabled = true
+liquidity_enabled = false
 near_sma200_fraction = 0.003
 # US tick is not supplied by the reader: strict engulfing by default.
 us_tick_size = 0.0
 
 [ema30_rise]
-enabled = true
+enabled = false
 min_day_change = 0.03
 max_day_change = 0.07
 rising_bars = 3
@@ -288,6 +289,18 @@ max_spread = 0.002
 from_under = -0.003
 under_bars = 8
 max_gap = 0.05
+
+[major_daily]
+enabled = true
+rsi2_enabled = true
+rsi2_period = 2
+rsi2_threshold = 10.0
+sma5_period = 5
+rsi2_max_hold_days = 10
+turtle_enabled = true
+turtle_entry_bars = 20
+turtle_exit_bars = 10
+sma200_period = 200
 
 [opening_alerts]
 enabled = true
