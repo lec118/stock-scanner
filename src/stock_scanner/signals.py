@@ -100,12 +100,14 @@ def _turtle_line_label(result: Evaluation, *, us: bool) -> str:
     e = getattr(result, 'evidence', None)
     if not isinstance(e, dict):
         return '20일 돌파'
+    vr = _finite_number(e.get('vol_ratio'))
+    vr_txt = f' · 거래대금 {vr:.1f}x' if vr is not None and vr > 0 else ''
     return (f'{_fmt_price(e.get("daily_close"), us=us)} · '
-            f'20일고점 {_fmt_price(e.get("breakout_high"), us=us)} 돌파 · '
+            f'20일고점 {_fmt_price(e.get("breakout_high"), us=us)} 돌파{vr_txt} · '
             f'청산 10일저점 {_fmt_price(e.get("exit_low"), us=us)}')
 
 
-def render_candidate_batch(market, day, results, total, valid, *, filtered=0, max_units=3800):
+def render_candidate_batch(market, day, results, total, valid, *, filtered=0, max_units=3800, max_per_strategy=None):
     """Compact, linked candidate list; split only at whole lines if necessary."""
     market_label = '🇺🇸 미국' if market == 'US' else '🇰🇷 국내'
     us = market == 'US'
@@ -121,20 +123,28 @@ def render_candidate_batch(market, day, results, total, valid, *, filtered=0, ma
         val = _finite_number(e.get(key)) if isinstance(e, dict) else None
         return val if val is not None else default
 
-    rsi2_rows = sorted(
+    rsi2_all = sorted(
         (r for r in results if r.stage == 'DAILY_RSI2_PULLBACK'),
-        key=lambda r: (_ev_num(r, 'rsi2', 99.0), r.symbol.code),
+        key=lambda r: (_ev_num(r, 'rsi2', 99.0), -_ev_num(r, 'avg20_value', 0.0), r.symbol.code),
     )
-    turtle_rows = sorted((r for r in results if r.stage == 'DAILY_TURTLE_BREAKOUT'), key=lambda r: r.symbol.code)
+    turtle_all = sorted(
+        (r for r in results if r.stage == 'DAILY_TURTLE_BREAKOUT'),
+        key=lambda r: (-_ev_num(r, 'vol_ratio', 0.0), -_ev_num(r, 'avg20_value', 0.0), r.symbol.code),
+    )
+    cap = max_per_strategy if isinstance(max_per_strategy, int) and not isinstance(max_per_strategy, bool) and max_per_strategy > 0 else None
+    rsi2_rows = rsi2_all[:cap] if cap else rsi2_all
+    turtle_rows = turtle_all[:cap] if cap else turtle_all
+    rsi2_title = f'📉 RSI(2) 눌림목 (상위 {len(rsi2_rows)}/{len(rsi2_all)})' if cap and len(rsi2_all) > cap else '📉 RSI(2) 눌림목'
+    turtle_title = f'🐢 터틀 20일 돌파 (상위 {len(turtle_rows)}/{len(turtle_all)})' if cap and len(turtle_all) > cap else '🐢 터틀 20일 돌파'
     liquidity = sorted((r for r in results if r.stage == 'DAILY_RECOVERY'), key=lambda r: r.symbol.code)
     ema30_rows = sorted(
         (r for r in results if r.stage == 'DAILY_EMA30_RISE'),
         key=lambda r: (-_ev_num(r, 'day_change', 0.0), r.symbol.code),
     )
     groups = [
-        ('📉 RSI(2) 눌림목', [item_line(r, _rsi2_line_label(r, us=us)) for r in rsi2_rows],
+        (rsi2_title, [item_line(r, _rsi2_line_label(r, us=us)) for r in rsi2_rows],
          '※ 매도: 일봉 종가 SMA5 위 회복 (또는 최대 10거래일)'),
-        ('🐢 터틀 20일 돌파', [item_line(r, _turtle_line_label(r, us=us)) for r in turtle_rows],
+        (turtle_title, [item_line(r, _turtle_line_label(r, us=us)) for r in turtle_rows],
          '※ 매도: 일봉 종가 직전 10거래일 저점 이탈 시'),
         ('🔵 유동성', [item_line(r, _swing_day_label(r)) for r in liquidity], None),
         ('📈 EMA30 우상향', [item_line(r, _ema30_line_label(r, us=us)) for r in ema30_rows], None),

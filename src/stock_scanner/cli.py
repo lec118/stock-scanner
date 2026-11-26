@@ -229,10 +229,12 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                 funnel['summary_delivery'] = 'WAITING_FOR_DATA_RETRY'
                 print(json.dumps(funnel, ensure_ascii=False), flush=True)
                 return False
-            # No page means nothing to show (no liquidity sweep today): stay silent.
+            # No page means nothing to show: stay silent.
+            max_per_strategy = settings.get('major_daily', {}).get('max_per_strategy')
             pages = (render_candidate_batch(market_tag, notification_day, list(batch_candidates.values()),
                                             funnel['universe'], funnel['data_valid'],
-                                            filtered=funnel['filtered_alerts'])
+                                            filtered=funnel['filtered_alerts'],
+                                            max_per_strategy=max_per_strategy)
                      if batch_candidates or telegram_config.get('heartbeat_enabled') else [])
             if pages:
                 if sender:

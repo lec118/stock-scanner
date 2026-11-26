@@ -81,6 +81,9 @@ def evaluate_all(symbol, daily, config: dict | None = None) -> tuple[list[Evalua
     s200 = math.fsum(closes[-sma200_period:]) / sma200_period
     s5 = math.fsum(closes[-sma5_period:]) / sma5_period
     above_200 = latest.close > s200
+    avg20_value = math.fsum(r.close * r.volume for r in daily[-20:]) / 20
+    latest_value = latest.close * latest.volume
+    vol_ratio = latest_value / avg20_value if avg20_value > 0 else 0.0
 
     def _event(stage: str, strategy: str, **extra) -> Evaluation:
         return Evaluation(
@@ -99,6 +102,8 @@ def evaluate_all(symbol, daily, config: dict | None = None) -> tuple[list[Evalua
                 daily_basis_date=latest.timestamp.date().isoformat(),
                 daily_close=latest.close,
                 sma200=s200,
+                avg20_value=avg20_value,
+                vol_ratio=vol_ratio,
                 **extra,
             ),
         )

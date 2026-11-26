@@ -151,6 +151,24 @@ class MajorDailyTests(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_batch_curates_top_3_per_strategy_by_rsi2_and_volume_ratio(self):
+        turtles = [
+            SimpleNamespace(symbol=Symbol(f'00000{i}', f'종목{i}', 'KOSPI'),
+                            stage=rule.STAGE_TURTLE,
+                            evidence={'daily_close': 10000, 'breakout_high': 9900, 'exit_low': 9000,
+                                      'vol_ratio': float(i), 'avg20_value': 1e10})
+            for i in range(1, 6)
+        ]
+        pages = render_candidate_batch('KRX', '2026-11-26', turtles, 100, 100, max_per_strategy=3)
+        self.assertEqual(len(pages), 1)
+        self.assertIn('상위 3/5', pages[0])
+        self.assertEqual(pages[0].count('<a href='), 3)
+        # Highest vol_ratio (종목5, 종목4, 종목3) kept; 종목1, 종목2 trimmed
+        self.assertIn('종목5', pages[0])
+        self.assertIn('종목3', pages[0])
+        self.assertNotIn('종목2', pages[0])
+        self.assertLess(pages[0].index('종목5'), pages[0].index('종목4'))
+
 
 if __name__ == '__main__':
     unittest.main()
