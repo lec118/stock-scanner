@@ -133,9 +133,9 @@ def render_candidate_batch(market, day, results, total, valid, *, filtered=0, ma
     )
     groups = [
         ('📉 RSI(2) 눌림목', [item_line(r, _rsi2_line_label(r, us=us)) for r in rsi2_rows],
-         '※ 매도: 일봉 종가 > SMA5 회복 (또는 최대 10거래일)'),
+         '※ 매도: 일봉 종가 SMA5 위 회복 (또는 최대 10거래일)'),
         ('🐢 터틀 20일 돌파', [item_line(r, _turtle_line_label(r, us=us)) for r in turtle_rows],
-         '※ 매도: 일봉 종가 < 직전 10거래일 저점 이탈'),
+         '※ 매도: 일봉 종가 직전 10거래일 저점 이탈 시'),
         ('🔵 유동성', [item_line(r, _swing_day_label(r)) for r in liquidity], None),
         ('📈 EMA30 우상향', [item_line(r, _ema30_line_label(r, us=us)) for r in ema30_rows], None),
     ]
@@ -237,11 +237,11 @@ def render_major_daily(result: Evaluation) -> str:
     if result.stage == 'DAILY_RSI2_PULLBACK':
         title = '📉 RSI(2) 눌림목 · 일봉'
         detail = _rsi2_line_label(result, us=us)
-        exit_rule = '• 매도 기준: 일봉 종가 > SMA5 회복 (또는 최대 10거래일)'
+        exit_rule = '• 매도 기준: 일봉 종가 SMA5 위 회복 (또는 최대 10거래일)'
     else:
         title = '🐢 터틀 20일 돌파 · 일봉'
         detail = _turtle_line_label(result, us=us)
-        exit_rule = '• 매도 기준: 일봉 종가 < 직전 10거래일 저점 이탈'
+        exit_rule = '• 매도 기준: 일봉 종가 직전 10거래일 저점 이탈 시'
     return '\n'.join([
         f'<b>{title}</b>',
         f'<a href="{html.escape(stock_url(symbol), quote=True)}">{html.escape(symbol.name)} ({html.escape(symbol.code)})</a>',

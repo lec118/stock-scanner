@@ -102,8 +102,13 @@ class MajorDailyTests(unittest.TestCase):
         self.assertIn('🐢 터틀 20일 돌파', pages[0])
         self.assertIn('청산 SMA5', pages[0])
         self.assertIn('청산 10일저점', pages[0])
-        self.assertIn('일봉 종가 > SMA5', pages[0])
+        self.assertIn('일봉 종가 SMA5 위 회복', pages[0])
         self.assertIn('직전 10거래일 저점', pages[0])
+        # Telegram HTML parse_mode rejects any bare '<' or '>' outside valid tags.
+        import re
+        stripped = re.sub(r'</?(?:b|a(?:\s+href="[^"]*")?)>', '', pages[0])
+        self.assertNotIn('<', stripped)
+        self.assertNotIn('>', stripped)
 
     def test_edge_cases_flat_rsi_invalid_params_and_nan_sort_safety(self):
         # Completely flat price should produce neutral RSI 50 (not false oversold < 10)
