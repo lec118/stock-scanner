@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import math
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -69,37 +70,39 @@ def render_summary(market: str, total_universe: int, valid_data: int, evaluation
     )
 
 
+def _finite_number(value) -> float | None:
+    return float(value) if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def _fmt_price(value, *, us: bool) -> str:
+    return _number(value, 2 if us else 0, '$' if us else '')
+
+
 def _ema30_line_label(result: Evaluation, *, us: bool) -> str:
-    evidence = getattr(result, 'evidence', None)
-    if not isinstance(evidence, dict):
+    e = getattr(result, 'evidence', None)
+    if not isinstance(e, dict):
         return 'EMA30 우상향'
-    price = _number(evidence.get('daily_close'), 2 if us else 0, '$' if us else '')
-    change = evidence.get('day_change')
-    pct = f'{change:+.1%}' if isinstance(change, (int, float)) else '-'
-    return f'{price} · {pct}'
+    change = _finite_number(e.get('day_change'))
+    pct = f'{change:+.1%}' if change is not None else '-'
+    return f'{_fmt_price(e.get("daily_close"), us=us)} · {pct}'
 
 
 def _rsi2_line_label(result: Evaluation, *, us: bool) -> str:
     e = getattr(result, 'evidence', None)
     if not isinstance(e, dict):
         return 'RSI(2) 과매도'
-    d, pfx = (2, '$') if us else (0, '')
-    close = _number(e.get('daily_close'), d, pfx)
-    r2 = e.get('rsi2')
-    r2_txt = f'{r2:.1f}' if isinstance(r2, (int, float)) else '-'
-    s5 = _number(e.get('sma5'), d, pfx)
-    return f'{close} · RSI(2) {r2_txt} · 청산 SMA5 {s5}'
+    r2 = _finite_number(e.get('rsi2'))
+    r2_txt = f'{r2:.1f}' if r2 is not None else '-'
+    return f'{_fmt_price(e.get("daily_close"), us=us)} · RSI(2) {r2_txt} · 청산 SMA5 {_fmt_price(e.get("sma5"), us=us)}'
 
 
 def _turtle_line_label(result: Evaluation, *, us: bool) -> str:
     e = getattr(result, 'evidence', None)
     if not isinstance(e, dict):
         return '20일 돌파'
-    d, pfx = (2, '$') if us else (0, '')
-    close = _number(e.get('daily_close'), d, pfx)
-    hi = _number(e.get('breakout_high'), d, pfx)
-    lo = _number(e.get('exit_low'), d, pfx)
-    return f'{close} · 20일고점 {hi} 돌파 · 청산 10일저점 {lo}'
+    return (f'{_fmt_price(e.get("daily_close"), us=us)} · '
+            f'20일고점 {_fmt_price(e.get("breakout_high"), us=us)} 돌파 · '
+            f'청산 10일저점 {_fmt_price(e.get("exit_low"), us=us)}')
 
 
 def render_candidate_batch(market, day, results, total, valid, *, filtered=0, max_units=3800):
@@ -113,17 +116,20 @@ def render_candidate_batch(market, day, results, total, valid, *, filtered=0, ma
         url = html.escape(stock_url(row.symbol), quote=True)
         return f'▫️ <a href="{url}">{name} ({code})</a> · {detail}'
 
+    def _ev_num(row, key, default):
+        e = getattr(row, 'evidence', None)
+        val = _finite_number(e.get(key)) if isinstance(e, dict) else None
+        return val if val is not None else default
+
     rsi2_rows = sorted(
         (r for r in results if r.stage == 'DAILY_RSI2_PULLBACK'),
-        key=lambda r: (r.evidence.get('rsi2', 99.0) if isinstance(getattr(r, 'evidence', None), dict) else 99.0,
-                       r.symbol.code),
+        key=lambda r: (_ev_num(r, 'rsi2', 99.0), r.symbol.code),
     )
     turtle_rows = sorted((r for r in results if r.stage == 'DAILY_TURTLE_BREAKOUT'), key=lambda r: r.symbol.code)
     liquidity = sorted((r for r in results if r.stage == 'DAILY_RECOVERY'), key=lambda r: r.symbol.code)
     ema30_rows = sorted(
         (r for r in results if r.stage == 'DAILY_EMA30_RISE'),
-        key=lambda r: (-(r.evidence.get('day_change', 0.0) if isinstance(getattr(r, 'evidence', None), dict) else 0.0),
-                       r.symbol.code),
+        key=lambda r: (-_ev_num(r, 'day_change', 0.0), r.symbol.code),
     )
     groups = [
         ('📉 RSI(2) 눌림목', [item_line(r, _rsi2_line_label(r, us=us)) for r in rsi2_rows],

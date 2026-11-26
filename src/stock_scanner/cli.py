@@ -22,15 +22,19 @@ from stock_scanner.data.resample import resample_session
 from stock_scanner.data.us import USDailyProvider
 from stock_scanner.data.yahoo import YahooProvider
 from stock_scanner.research.replay import load_verified_csv
-from stock_scanner.scanner import scan_monthly_symbol, scan_symbol, scan_weekly_symbol
+from stock_scanner.scanner import (
+    active_daily_policy,
+    is_daily_profile_enabled,
+    scan_monthly_symbol,
+    scan_symbol,
+    scan_weekly_symbol,
+)
 from stock_scanner.scheduler import DailyJob, run_daily_jobs
 from stock_scanner.signals import render_summary, render_telegram, render_candidate_batch
 from stock_scanner.storage import Store
 from stock_scanner.telegram import TelegramSender, send_once, send_batch
 from stock_scanner.universe import NaverUniverseProvider, load_symbols, refresh_symbols_file
 from stock_scanner.universe_us import NaverUSUniverseProvider, refresh_us_symbols_file
-from stock_scanner.strategies.daily_recovery import POLICY as RECOVERY_POLICY
-from stock_scanner.strategies.major_daily import POLICY as MAJOR_DAILY_POLICY
 from stock_scanner.data.closed_hourly import expected_session
 
 KST = timezone(timedelta(hours=9), name="KST")
@@ -99,7 +103,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
     tracker = PerformanceTracker(db_path)
 
     telegram_config = settings.get("telegram", {})
-    recovery_only = bool(settings.get('daily_recovery', {}).get('enabled', False))
+    recovery_only = is_daily_profile_enabled(settings)
     recovery_cache = {}
     opening_config = settings.get('opening_alerts', {})
     opening_alerts = recovery_only and bool(opening_config.get('enabled', False))
@@ -129,8 +133,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
         now_kst = datetime.now(KST)
         today = now_kst.date()
         notification_day = now_kst.astimezone(ZoneInfo('America/New_York')).date() if is_us and opening_alerts else today
-        batch_policy = MAJOR_DAILY_POLICY if settings.get('major_daily', {}).get('enabled', False) else RECOVERY_POLICY
-        batch_identity = f'OPENING_BATCH_V1:{batch_policy}:{market_tag}:{notification_day.isoformat()}'
+        batch_identity = f'OPENING_BATCH_V1:{active_daily_policy(settings)}:{market_tag}:{notification_day.isoformat()}'
         if opening_alerts and sender:
             pending = store.get_alert_batch(batch_identity)
             if pending is not None:
@@ -173,7 +176,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                     if result.stage == "DAILY_200_BOUNCE":
                         continue  # the 200 bounce is still evaluated but never alerted or listed
                     if result.stage in {
-                        "CANDIDATE", "DAILY_MEDIUM_SWING", "DAILY_WATCH", "DAILY_RECOVERY", "DAILY_200_BOUNCE",
+                        "CANDIDATE", "DAILY_MEDIUM_SWING", "DAILY_WATCH", "DAILY_RECOVERY",
                         "DAILY_EMA30_RISE", "DAILY_RSI2_PULLBACK", "DAILY_TURTLE_BREAKOUT",
                         "DAILY_COMPRESSION_WATCH", "DAILY_SPRING",
                         "WEEKLY_WATCH", "WEEKLY_COMPRESSION",
@@ -330,7 +333,7 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
         markets = [market for market in markets if market != "us"]
 
     target_timeframe = getattr(args, "timeframe", "daily").lower()
-    recovery_only = bool(settings.get('daily_recovery', {}).get('enabled', False))
+    recovery_only = is_daily_profile_enabled(settings)
     if recovery_only and target_timeframe != 'daily':
         print('회복/200반등 프로필: --timeframe daily만 사용합니다. 기존 알림은 비활성입니다.', file=sys.stderr)
         return 2

@@ -105,6 +105,47 @@ class MajorDailyTests(unittest.TestCase):
         self.assertIn('일봉 종가 > SMA5', pages[0])
         self.assertIn('직전 10거래일 저점', pages[0])
 
+    def test_edge_cases_flat_rsi_invalid_params_and_nan_sort_safety(self):
+        # Completely flat price should produce neutral RSI 50 (not false oversold < 10)
+        flat = [100.0] * 220
+        self.assertEqual(rule.wilder_rsi(flat, 2)[-1], 50.0)
+        found, reasons = rule.evaluate_all(KR, make_daily(KR, closes=flat))
+        self.assertEqual(found, [])
+        self.assertEqual(reasons[rule.STAGE_RSI2], 'BELOW_SMA200')
+
+        # Bool / invalid parameters fail closed
+        _, bad = rule.evaluate_all(KR, make_daily(KR), {'rsi2_threshold': True})
+        self.assertEqual(bad[rule.STAGE_RSI2], 'INVALID_PARAMETERS')
+        _, bad2 = rule.evaluate_all(KR, make_daily(KR), {'sma5_period': 0})
+        self.assertEqual(bad2[rule.STAGE_RSI2], 'INVALID_PARAMETERS')
+
+        # NaN/bool in evidence never crashes batch sorting or renders 'nan'
+        corrupt = SimpleNamespace(
+            symbol=KR,
+            stage=rule.STAGE_RSI2,
+            evidence={'daily_close': 100, 'rsi2': float('nan'), 'sma5': 105},
+        )
+        pages = render_candidate_batch('KRX', '2026-11-26', [corrupt], 1, 1)
+        self.assertEqual(len(pages), 1)
+        self.assertNotIn('nan', pages[0].lower())
+        self.assertIn('RSI(2) -', pages[0])
+
+    def test_major_daily_works_standalone_when_daily_recovery_disabled(self):
+        closes = [100.0 + i * 0.2 for i in range(217)] + [142.0, 138.0, 133.0]
+        provider = SimpleNamespace(
+            daily_bars=Mock(return_value=make_daily(KR, closes=closes)),
+            hourly_bars=Mock(side_effect=AssertionError('hourly must not be fetched')),
+        )
+        now = session_bounds(KR, DAY)[1] + timedelta(minutes=20)
+        cfg = {'daily_recovery': {'enabled': False}, 'major_daily': {'enabled': True}}
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            store = Store(Path(tmp) / 'test.sqlite')
+            try:
+                events = scan_symbol(KR, provider, store, cfg, DAY, now=now)
+                self.assertEqual([e.stage for e in events], [rule.STAGE_RSI2])
+            finally:
+                store.close()
+
 
 if __name__ == '__main__':
     unittest.main()

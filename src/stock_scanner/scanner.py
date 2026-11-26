@@ -25,9 +25,20 @@ from stock_scanner.strategies import daily_recovery, ema30_rise_watch, major_dai
 from stock_scanner.data.closed_hourly import expected_session, is_us
 
 
+def is_daily_profile_enabled(settings: dict[str, Any]) -> bool:
+    return bool(
+        settings.get('daily_recovery', {}).get('enabled', False)
+        or settings.get('major_daily', {}).get('enabled', False)
+    )
+
+
+def active_daily_policy(settings: dict[str, Any]) -> str:
+    return major_daily.POLICY if settings.get('major_daily', {}).get('enabled', False) else daily_recovery.POLICY
+
+
 def scan_recovery_symbol(symbol, provider, store, settings, now):
     """A daily profile boundary; old strategies cannot leak into the new alerts."""
-    config = settings['daily_recovery']
+    config = settings.get('daily_recovery', {})
     day = expected_session(symbol, now)
     count = max(220, int(settings.get('scanner', {}).get('daily_history_bars', 220)))
     daily = daily_recovery.closed_daily(symbol, provider.daily_bars(symbol, count=count), day, now)
@@ -39,7 +50,7 @@ def scan_recovery_symbol(symbol, provider, store, settings, now):
     store.upsert_bars(daily)
     results: list[Evaluation] = []
     reasons: dict[str, Any] = {}
-    if config.get('liquidity_enabled', True):
+    if config.get('enabled', False) and config.get('liquidity_enabled', True):
         rec_results, rec_reasons = daily_recovery.structures(symbol, daily, config)
         reasons.update(rec_reasons)
         context = None
@@ -67,8 +78,7 @@ def scan_recovery_symbol(symbol, provider, store, settings, now):
         for result in major_results:
             store.record_evaluation(result)
         results.extend(major_results)
-    active_policy = major_daily.POLICY if major_cfg.get('enabled', False) else daily_recovery.POLICY
-    print(json.dumps({'symbol':symbol.code, 'policy':active_policy,
+    print(json.dumps({'symbol':symbol.code, 'policy':active_daily_policy(settings),
                       'basis_date':str(day), 'reasons':reasons}, ensure_ascii=False))
     return results
 
@@ -173,7 +183,7 @@ def scan_symbol(
     symbol: Symbol, provider: Any, store: Store,
     settings: dict[str, Any], session_date: date, *, now: datetime | None = None,
 ) -> list[Evaluation]:
-    if settings.get('daily_recovery', {}).get('enabled', False):
+    if is_daily_profile_enabled(settings):
         return scan_recovery_symbol(symbol, provider, store, settings, now or datetime.now(timezone.utc))
     is_us = symbol.market.upper() in ("NASDAQ", "NYSE", "AMEX")
     history_bars = int(settings.get("scanner", {}).get("daily_history_bars", 160))
