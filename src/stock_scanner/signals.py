@@ -110,13 +110,19 @@ def _turtle_line_label(result: Evaluation, *, us: bool) -> str:
 def _monthly_sma10_line_label(result: Evaluation, *, us: bool) -> str:
     e = getattr(result, 'evidence', None)
     if not isinstance(e, dict):
-        return '월봉 SMA10 전환'
+        return '월봉 SMA10 관통'
     close = _fmt_price(e.get('monthly_close'), us=us)
     s10 = _fmt_price(e.get('sma10'), us=us)
     gap = _finite_number(e.get('sma10_gap_pct'))
     gap_txt = f' ({gap:+.1%})' if gap is not None else ''
-    fin = e.get('financials') if isinstance(e.get('financials'), dict) else None
     extras = []
+    body = _finite_number(e.get('body_pct'))
+    if body is not None:
+        extras.append(f'{"양봉" if body >= 0 else "음봉"} {body:+.1%}')
+    pm = e.get('prior_months')
+    if isinstance(pm, int) and not isinstance(pm, bool) and pm > 0:
+        extras.append(f'{pm}개월 {"바닥" if result.stage == "MONTHLY_SMA10_UP" else "상승"}후')
+    fin = e.get('financials') if isinstance(e.get('financials'), dict) else None
     if fin:
         mcap = _finite_number(fin.get('mcap_eok'))
         if mcap is not None:
@@ -178,10 +184,10 @@ def render_candidate_batch(market, day, results, total, valid, *, filtered=0, ma
         key=lambda r: (-_ev_num(r, 'day_change', 0.0), r.symbol.code),
     )
     groups = [
-        ('🟢 월봉 SMA10 상승 초입', [item_line(r, _monthly_sma10_line_label(r, us=us)) for r in m_up],
-         '※ 확정 월봉 종가 SMA10 +3% 돌파 · 매도 기준: SMA10 -3% 이탈'),
-        ('🔴 월봉 SMA10 하락 초입', [item_line(r, _monthly_sma10_line_label(r, us=us)) for r in m_dn],
-         '※ 확정 월봉 종가 SMA10 -3% 이탈 (대세 하락 전환 경고)'),
+        ('🟢 월마감 추천 (상승 초입)', [item_line(r, _monthly_sma10_line_label(r, us=us)) for r in m_up],
+         '※ 확정 월봉 SMA10 관통 돌파 · 매도 기준: SMA10 -3% 이탈'),
+        ('🔴 월마감 경고 (하락 전환)', [item_line(r, _monthly_sma10_line_label(r, us=us)) for r in m_dn],
+         '※ 확정 월봉 SMA10 -3% 관통 이탈 (대세 하락 전환)'),
         (rsi2_title, [item_line(r, _rsi2_line_label(r, us=us)) for r in rsi2_rows],
          '※ 매도: 일봉 종가 SMA5 위 회복 (또는 최대 10거래일)'),
         (turtle_title, [item_line(r, _turtle_line_label(r, us=us)) for r in turtle_rows],
@@ -306,7 +312,7 @@ def render_monthly_sma10(result: Evaluation) -> str:
     symbol = result.symbol
     us = symbol.market.upper() in ('NASDAQ', 'NYSE', 'AMEX')
     is_up = result.stage == 'MONTHLY_SMA10_UP'
-    title = '🟢 월봉 SMA10 상승 초입' if is_up else '🔴 월봉 SMA10 하락 초입'
+    title = '🟢 월마감 추천 (상승 초입)' if is_up else '🔴 월마감 경고 (하락 전환)'
     basis = result.evidence.get('basis_month', f'{result.signal_time:%Y-%m}')
     note = ('• 매도 기준: 확정 월봉 종가 SMA10 -3% 이탈 시'
             if is_up else '• 대세 하락 전환 경고 (확정 월봉 SMA10 -3% 이탈)')

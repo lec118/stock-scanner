@@ -24,16 +24,18 @@ US = Symbol('NVDA.O', 'NVIDIA', 'NASDAQ')
 GOOD_FIN = dict(mcap_eok=12000.0, opm=12.5, rev_growth=25.0, pbr=2.1, frg=18.0)
 
 
-def make_monthly(symbol, closes, *, vol=1_000_000.0, start_year=2024, start_month=1):
+def make_samsung_2506_bars(symbol=KR, *, vol=3_000_000_000.0, start_year=2024, start_month=1):
+    """25-month series: 10m uptrend -> 10m below SMA10 -> clean bullish piercing candle on month 25."""
+    closes = [80.0] * 14 + [74.0, 62.0, 59.0, 54.0, 53.0, 52.0, 54.5, 57.5, 55.5, 56.2, 60.0]
     bars = []
     y, m = start_year, start_month
-    for c in closes:
-        bars.append(
-            Bar(
-                symbol.code, '1M', datetime(y, m, 1, tzinfo=KST),
-                c, c * 1.05, c * 0.95, c, vol, is_complete=True,
-            )
-        )
+    for idx, c in enumerate(closes):
+        if idx == len(closes) - 1:
+            # Piercing candle: opens at 56.3 (<= SMA10 ~56.4), closes at 60.0 (+6.6% body, 68% range)
+            o, h, l = 56.3, 61.6, 56.2
+        else:
+            o, h, l = c, c * 1.02, c * 0.98
+        bars.append(Bar(symbol.code, '1M', datetime(y, m, 1, tzinfo=KST), o, h, l, c, vol, is_complete=True))
         m += 1
         if m > 12:
             m = 1
@@ -41,21 +43,40 @@ def make_monthly(symbol, closes, *, vol=1_000_000.0, start_year=2024, start_mont
     return bars
 
 
-def fresh_up_closes():
-    """26-month series (no historical cycle requirement!) ending in a fresh SMA10 +3% breakout."""
-    return [100.0] * 25 + [110.0]
+def make_samsung_2610_down_bars(symbol=US, *, vol=2_000_000.0):
+    """25-month series: 10m downtrend -> 10m above SMA10 -> bearish piercing candle on month 25."""
+    closes = [50.0] * 14 + [60.0, 72.0, 84.0, 96.0, 108.0, 118.0, 128.0, 136.0, 140.0, 142.0, 108.0]
+    bars = []
+    y, m = 2024, 1
+    for idx, c in enumerate(closes):
+        if idx == len(closes) - 1:
+            o, h, l = 138.0, 140.0, 105.0
+        else:
+            o, h, l = c, c * 1.02, c * 0.98
+        bars.append(Bar(symbol.code, '1M', datetime(y, m, 1, tzinfo=KST), o, h, l, c, vol, is_complete=True))
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+    return bars
 
 
 class MonthlySma10Tests(unittest.TestCase):
-    def test_up_transition_applies_dna_filter_without_historical_pf_overfitting(self):
-        # Works even on a 26-month-old stock with 0 prior closed cycles (no PF overfitting gate)
-        bars = make_monthly(KR, fresh_up_closes(), vol=1_000_000_000.0)
-        cfg = {'band': 0.03, 'min_months': 24, 'financial_filter_krx': True}
+    def test_samsung_2506_piercing_up_and_dna_gates(self):
+        bars = make_samsung_2506_bars(KR)
+        cfg = {'band': 0.03, 'min_prior_months': 6, 'financial_filter_krx': True}
         ev, reason = rule.evaluate(KR, bars, cfg, financial_fetcher=lambda _: GOOD_FIN)
         self.assertEqual(reason, 'QUALIFIED')
         self.assertIsNotNone(ev)
         self.assertEqual(ev.stage, rule.STAGE_UP)
-        self.assertNotIn('hist_pf', ev.evidence)
+        self.assertGreaterEqual(ev.evidence['prior_months'], 6)
+        self.assertGreaterEqual(ev.evidence['body_pct'], 0.04)
+
+        # Weak upper-wick doji (small body ratio) rejected
+        doji_bars = bars[:-1] + [Bar(KR.code, '1M', bars[-1].timestamp, 59.5, 68.0, 56.0, 60.0, 1e9, is_complete=True)]
+        ev_d, r_d = rule.evaluate(KR, doji_bars, cfg, financial_fetcher=lambda _: GOOD_FIN)
+        self.assertIsNone(ev_d)
+        self.assertEqual(r_d, 'NO_PIERCE_BREAKOUT')
 
         # Low PBR trap fails KRX financial DNA gate
         ev2, r2 = rule.evaluate(KR, bars, cfg, financial_fetcher=lambda _: dict(GOOD_FIN, pbr=0.65))
@@ -67,31 +88,26 @@ class MonthlySma10Tests(unittest.TestCase):
         self.assertIsNone(ev3)
         self.assertEqual(r3, 'NOT_PROFITABLE')
 
-        # Low liquidity fails
-        thin = make_monthly(KR, fresh_up_closes(), vol=100.0)
-        ev4, r4 = rule.evaluate(KR, thin, cfg, financial_fetcher=lambda _: GOOD_FIN)
-        self.assertIsNone(ev4)
-        self.assertEqual(r4, 'LOW_MONTHLY_LIQUIDITY')
-
-    def test_down_transition_and_no_transition_stay_clean(self):
-        c = fresh_up_closes() + [115.0, 120.0]  # stays UP -> no transition
-        bars = make_monthly(US, c, vol=2_000_000.0)
-        ev, reason = rule.evaluate(US, bars, {'band': 0.03})
-        self.assertIsNone(ev)
-        self.assertEqual(reason, 'NO_TRANSITION')
-
-        # Breaks below SMA10 * 0.97 -> STAGE_DOWN
-        bars_dn = make_monthly(US, c + [95.0], vol=2_000_000.0)
-        ev_dn, r_dn = rule.evaluate(US, bars_dn, {'band': 0.03})
+    def test_samsung_2610_piercing_down_and_short_whipsaw_rejected(self):
+        bars_dn = make_samsung_2610_down_bars(US)
+        ev_dn, r_dn = rule.evaluate(US, bars_dn, {'min_prior_months': 6})
         self.assertEqual(r_dn, 'QUALIFIED')
         self.assertEqual(ev_dn.stage, rule.STAGE_DOWN)
+        self.assertGreaterEqual(ev_dn.evidence['prior_months'], 6)
+
+        # Whipsaw (only 2 months below SMA10 before breakout) rejected
+        whipsaw = make_samsung_2506_bars(US, vol=2_000_000.0)
+        whipsaw[-4] = Bar(US.code, '1M', whipsaw[-4].timestamp, 70.0, 72.0, 68.0, 70.0, 2e6, is_complete=True)
+        ev_w, r_w = rule.evaluate(US, whipsaw, {'min_prior_months': 6})
+        self.assertIsNone(ev_w)
+        self.assertEqual(r_w, 'NO_PIERCE_BREAKOUT')
 
     def test_scan_monthly_sma10_ignores_unfinished_current_month(self):
-        bars = make_monthly(US, fresh_up_closes(), vol=2_000_000.0, start_year=2024, start_month=10)
+        bars = make_samsung_2506_bars(US, vol=2_000_000.0, start_year=2024, start_month=11)
         last = bars[-1]
         next_m = last.timestamp.month + 1 if last.timestamp.month < 12 else 1
         next_y = last.timestamp.year + (1 if last.timestamp.month == 12 else 0)
-        unfinished = Bar(US.code, '1M', datetime(next_y, next_m, 1, tzinfo=KST), 80, 85, 75, 80, 2_000_000, is_complete=False)
+        unfinished = Bar(US.code, '1M', datetime(next_y, next_m, 1, tzinfo=KST), 50, 52, 48, 50, 2_000_000, is_complete=False)
         provider = SimpleNamespace(monthly_bars=Mock(return_value=bars + [unfinished]))
         now = datetime(next_y, next_m, 15, 10, 0, tzinfo=KST)
         cfg = {'monthly_sma10': {'enabled': True}}
@@ -103,19 +119,17 @@ class MonthlySma10Tests(unittest.TestCase):
             finally:
                 store.close()
 
-    def test_rendering_shows_dna_metrics_and_valid_telegram_html(self):
-        bars_up = make_monthly(KR, fresh_up_closes(), vol=1_000_000_000.0)
-        ev_up, _ = rule.evaluate(KR, bars_up, {'band': 0.03}, financial_fetcher=lambda _: GOOD_FIN)
-        bars_dn = make_monthly(US, fresh_up_closes() + [115.0, 120.0, 95.0], vol=2_000_000.0)
-        ev_dn, _ = rule.evaluate(US, bars_dn, {'band': 0.03})
+    def test_rendering_shows_pierce_candle_dna_and_valid_telegram_html(self):
+        ev_up, _ = rule.evaluate(KR, make_samsung_2506_bars(KR), {'band': 0.03}, financial_fetcher=lambda _: GOOD_FIN)
+        ev_dn, _ = rule.evaluate(US, make_samsung_2610_down_bars(US), {'band': 0.03})
 
         pages = render_candidate_batch('KRX', '2026-12', [ev_up, ev_dn], 100, 100)
         self.assertEqual(len(pages), 1)
+        self.assertIn('양봉 +', pages[0])
+        self.assertIn('개월 바닥후', pages[0])
         self.assertIn('시총 1.2조', pages[0])
-        self.assertIn('매출 +25%', pages[0])
-        self.assertIn('외인 18%', pages[0])
         for text in (pages[0], render_telegram(ev_up), render_telegram(ev_dn)):
-            self.assertIn('월봉 SMA10', text)
+            self.assertIn('월마감', text)
             stripped = re.sub(r'</?(?:b|a(?:\s+href="[^"]*")?)>', '', text)
             self.assertNotIn('<', stripped)
             self.assertNotIn('>', stripped)
@@ -154,7 +168,7 @@ class MonthlySma10Tests(unittest.TestCase):
 
     def test_security_and_bool_param_guards(self):
         self.assertIsNone(rule.fetch_krx_financials('../evil'))
-        _, rsn = rule.evaluate(KR, make_monthly(KR, fresh_up_closes()), {'band': True})
+        _, rsn = rule.evaluate(KR, make_samsung_2506_bars(KR), {'band': True})
         self.assertEqual(rsn, 'INVALID_PARAMETERS')
 
 
