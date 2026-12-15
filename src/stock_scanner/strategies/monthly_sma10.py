@@ -40,13 +40,17 @@ def _parse_num(raw) -> float | None:
         return None
 
 
+def _fetch_json(url: str, timeout: float) -> dict:
+    req = urllib.request.Request(url, headers=_HEADERS)
+    return json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode('utf-8'))
+
+
 def fetch_krx_financials(code: str, *, timeout: float = 6.0) -> dict[str, float] | None:
     """Lazy Naver annual financials + integration metrics for KRX PF>=5 quality filter."""
+    if not isinstance(code, str) or not re.fullmatch(r'\d{6}', code):
+        return None
     try:
-        req = urllib.request.Request(
-            f'https://m.stock.naver.com/api/stock/{code}/finance/annual', headers=_HEADERS,
-        )
-        d = json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode('utf-8'))
+        d = _fetch_json(f'https://m.stock.naver.com/api/stock/{code}/finance/annual', timeout)
         fi = d.get('financeInfo', {})
         cols = fi.get('trTitleList', [])
         if len(cols) < 2:
@@ -64,10 +68,7 @@ def fetch_krx_financials(code: str, *, timeout: float = 6.0) -> dict[str, float]
                 out['opm'] = latest
             elif title == 'PBR' and latest is not None:
                 out['pbr'] = latest
-        req2 = urllib.request.Request(
-            f'https://m.stock.naver.com/api/stock/{code}/integration', headers=_HEADERS,
-        )
-        d2 = json.loads(urllib.request.urlopen(req2, timeout=timeout).read().decode('utf-8'))
+        d2 = _fetch_json(f'https://m.stock.naver.com/api/stock/{code}/integration', timeout)
         for info in d2.get('totalInfos', []):
             k = info.get('code')
             if k == 'foreignRate':
@@ -100,7 +101,7 @@ def simulate_monthly_sma10(
     closed_rets: list[float] = []
     latest_sma = 0.0
 
-    for i in range(period, n):
+    for i in range(period - 1, n):
         m = math.fsum(closes[i - period + 1:i + 1]) / period
         latest_sma = m
         prev_state = state
@@ -163,11 +164,12 @@ def evaluate(
 ) -> tuple[Evaluation | None, str]:
     """Evaluate completed monthly bars for SMA10 ±band transition + PF>=5 quality gate."""
     cfg = config or {}
-    period = int(cfg.get('sma_period', 10))
-    band = float(cfg.get('band', 0.03))
-    min_months = int(cfg.get('min_months', 24))
-    min_pf = float(cfg.get('min_pf', 5.0))
-    min_trades = int(cfg.get('min_trades', 3))
+    raw_ints = (cfg.get('sma_period', 10), cfg.get('min_months', 24), cfg.get('min_trades', 3))
+    raw_floats = (cfg.get('band', 0.03), cfg.get('min_pf', 5.0))
+    if any(isinstance(v, bool) for v in raw_ints + raw_floats):
+        return None, 'INVALID_PARAMETERS'
+    period, min_months, min_trades = (int(v) for v in raw_ints)
+    band, min_pf = (float(v) for v in raw_floats)
     alert_up = bool(cfg.get('alert_up', True))
     alert_down = bool(cfg.get('alert_down', True))
 

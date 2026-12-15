@@ -141,6 +141,31 @@ class MonthlySma10Tests(unittest.TestCase):
         self.assertEqual([j.name for j in jobs], ['KRX_MONTHLY_SMA10', 'US_MONTHLY_SMA10'])
         self.assertTrue(all(j.cadence == 'monthly' for j in jobs))
 
+    def test_yahoo_monthly_utc_midnight_does_not_roll_into_prior_month(self):
+        import json
+        from stock_scanner.data.yahoo import YahooProvider
+        from stock_scanner.data.naver_us import ET_ZONE
+        # 2026-11-01 00:00 UTC and 2026-12-01 00:00 UTC
+        ts_nov = int(datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc).timestamp())
+        ts_dec = int(datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc).timestamp())
+        payload = json.dumps({
+            'chart': {'result': [{
+                'timestamp': [ts_nov, ts_dec],
+                'indicators': {'quote': [{'open': [100, 110], 'high': [115, 120],
+                                          'low': [95, 105], 'close': [110, 118], 'volume': [1000, 1200]}]},
+            }]}
+        }).encode()
+        prov = YahooProvider(now_fn=lambda: datetime(2026, 12, 15, 10, 0, tzinfo=ET_ZONE))
+        with patch.object(prov, '_get', return_value=payload):
+            bars = prov.monthly_bars(US, count=12)
+        self.assertEqual([(b.timestamp.year, b.timestamp.month, b.is_complete) for b in bars],
+                         [(2026, 11, True), (2026, 12, False)])
+
+    def test_security_and_bool_param_guards(self):
+        self.assertIsNone(rule.fetch_krx_financials('../evil'))
+        _, rsn = rule.evaluate(KR, make_monthly(KR, pf5_up_closes()), {'min_pf': True})
+        self.assertEqual(rsn, 'INVALID_PARAMETERS')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -238,7 +238,8 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                 return False
             # No page means nothing to show: stay silent.
             max_per_strategy = settings.get('major_daily', {}).get('max_per_strategy')
-            pages = (render_candidate_batch(market_tag, notification_day, list(batch_candidates.values()),
+            report_label = batch_period if monthly_sma10_only else notification_day
+            pages = (render_candidate_batch(market_tag, report_label, list(batch_candidates.values()),
                                             funnel['universe'], funnel['data_valid'],
                                             filtered=funnel['filtered_alerts'],
                                             max_per_strategy=max_per_strategy)

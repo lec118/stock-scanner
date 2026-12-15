@@ -74,28 +74,29 @@ class YahooProvider:
             self._last_request = time.monotonic()
         return payload
 
-    def daily_bars(self, symbol: Symbol, count: int = 250) -> list[Bar]:
+    def _fetch_chart_series(
+        self, symbol: Symbol, query_range: str, interval: str,
+    ) -> tuple[list[int], dict[str, list]]:
         ticker = symbol.code
         if ticker.endswith((".O", ".N", ".A")):
             ticker = ticker.rsplit(".", 1)[0]
         ticker = ticker.replace(".", "-")
         url = self.CHART_URL.format(ticker=ticker)
-        # Determine range parameter based on requested count (approx 250 trading days per year)
-        query_range = "2y" if count > 200 else ("1y" if count > 80 else "6mo")
-        payload = self._get(url, {"range": query_range, "interval": "1d"})
+        payload = self._get(url, {"range": query_range, "interval": interval})
         try:
             data = json.loads(payload)
         except json.JSONDecodeError as exc:
             raise DataUnavailable(f"Yahoo response not valid JSON for {symbol.code}: {exc}") from exc
-
         chart_result = data.get("chart", {}).get("result")
         if not chart_result:
             error = data.get("chart", {}).get("error")
             raise DataUnavailable(f"Yahoo chart error for {symbol.code}: {error}")
-
         result_item = chart_result[0]
-        timestamps = result_item.get("timestamp", [])
-        quote = result_item.get("indicators", {}).get("quote", [{}])[0]
+        return result_item.get("timestamp", []), result_item.get("indicators", {}).get("quote", [{}])[0]
+
+    def daily_bars(self, symbol: Symbol, count: int = 250) -> list[Bar]:
+        query_range = "2y" if count > 200 else ("1y" if count > 80 else "6mo")
+        timestamps, quote = self._fetch_chart_series(symbol, query_range, "1d")
         opens = quote.get("open", [])
         highs = quote.get("high", [])
         lows = quote.get("low", [])
@@ -146,26 +147,8 @@ class YahooProvider:
         return valid[-count:] if len(valid) > count else valid
 
     def weekly_bars(self, symbol: Symbol, count: int = 260) -> list[Bar]:
-        ticker = symbol.code
-        if ticker.endswith((".O", ".N", ".A")):
-            ticker = ticker.rsplit(".", 1)[0]
-        ticker = ticker.replace(".", "-")
-        url = self.CHART_URL.format(ticker=ticker)
         query_range = "5y" if count > 150 else ("2y" if count > 80 else "1y")
-        payload = self._get(url, {"range": query_range, "interval": "1wk"})
-        try:
-            data = json.loads(payload)
-        except json.JSONDecodeError as exc:
-            raise DataUnavailable(f"Yahoo response not valid JSON for {symbol.code}: {exc}") from exc
-
-        chart_result = data.get("chart", {}).get("result")
-        if not chart_result:
-            error = data.get("chart", {}).get("error")
-            raise DataUnavailable(f"Yahoo chart error for {symbol.code}: {error}")
-
-        result_item = chart_result[0]
-        timestamps = result_item.get("timestamp", [])
-        quote = result_item.get("indicators", {}).get("quote", [{}])[0]
+        timestamps, quote = self._fetch_chart_series(symbol, query_range, "1wk")
         opens = quote.get("open", [])
         highs = quote.get("high", [])
         lows = quote.get("low", [])
@@ -213,26 +196,8 @@ class YahooProvider:
         return valid[-count:] if len(valid) > count else valid
 
     def monthly_bars(self, symbol: Symbol, count: int = 150) -> list[Bar]:
-        ticker = symbol.code
-        if ticker.endswith((".O", ".N", ".A")):
-            ticker = ticker.rsplit(".", 1)[0]
-        ticker = ticker.replace(".", "-")
-        url = self.CHART_URL.format(ticker=ticker)
         query_range = "15y" if count > 120 else ("10y" if count > 60 else "5y")
-        payload = self._get(url, {"range": query_range, "interval": "1mo"})
-        try:
-            data = json.loads(payload)
-        except json.JSONDecodeError as exc:
-            raise DataUnavailable(f"Yahoo response not valid JSON for {symbol.code}: {exc}") from exc
-
-        chart_result = data.get("chart", {}).get("result")
-        if not chart_result:
-            error = data.get("chart", {}).get("error")
-            raise DataUnavailable(f"Yahoo chart error for {symbol.code}: {error}")
-
-        result_item = chart_result[0]
-        timestamps = result_item.get("timestamp", [])
-        quote = result_item.get("indicators", {}).get("quote", [{}])[0]
+        timestamps, quote = self._fetch_chart_series(symbol, query_range, "1mo")
         opens = quote.get("open", [])
         highs = quote.get("high", [])
         lows = quote.get("low", [])
@@ -251,12 +216,14 @@ class YahooProvider:
             v = volumes[i] if i < len(volumes) else None
             if None in (o, h, l, c, v) or min(o, h, l, c) <= 0:
                 continue
-            dt = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(ET_ZONE)
-            ym = (dt.year, dt.month)
+            # Yahoo anchors monthly bars to YYYY-MM-01 at 00:00/04:00/05:00 UTC.
+            # Shifting +12h in UTC avoids EST (-5h) rolling YYYY-MM-01 00:00 UTC back into the prior month.
+            dt_utc = datetime.fromtimestamp(ts + 12 * 3600, tz=timezone.utc)
+            ym = (dt_utc.year, dt_utc.month)
             if ym in seen_ym:
                 continue
             seen_ym.add(ym)
-            bar_timestamp = datetime(dt.year, dt.month, 1, tzinfo=ET_ZONE)
+            bar_timestamp = datetime(dt_utc.year, dt_utc.month, 1, tzinfo=ET_ZONE)
             traded_val = float(c) * float(v)
             rows.append(
                 Bar(
