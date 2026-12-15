@@ -115,13 +115,24 @@ def _monthly_sma10_line_label(result: Evaluation, *, us: bool) -> str:
     s10 = _fmt_price(e.get('sma10'), us=us)
     gap = _finite_number(e.get('sma10_gap_pct'))
     gap_txt = f' ({gap:+.1%})' if gap is not None else ''
-    pf = _finite_number(e.get('hist_pf'))
-    tr = e.get('hist_trades')
-    wr = _finite_number(e.get('hist_wr'))
-    pf_txt = f' · PF {pf:.1f}' if pf is not None else ''
-    if isinstance(tr, int) and not isinstance(tr, bool) and wr is not None:
-        pf_txt += f' ({tr}전 {wr:.0f}%)'
-    return f'{close} · SMA10 {s10}{gap_txt}{pf_txt}'
+    fin = e.get('financials') if isinstance(e.get('financials'), dict) else None
+    extras = []
+    if fin:
+        mcap = _finite_number(fin.get('mcap_eok'))
+        if mcap is not None:
+            extras.append(f'시총 {mcap / 10000:.1f}조' if mcap >= 10000 else f'시총 {mcap:,.0f}억')
+        rev = _finite_number(fin.get('rev_growth'))
+        if rev is not None:
+            extras.append(f'매출 {rev:+.0f}%')
+        frg = _finite_number(fin.get('frg'))
+        if frg is not None:
+            extras.append(f'외인 {frg:.0f}%')
+    else:
+        val = _finite_number(e.get('avg_monthly_value'))
+        if val is not None and val > 0:
+            extras.append(f'월거래 ${val / 1e9:.1f}B' if us else f'월거래 {val / 1e8:,.0f}억')
+    extra_txt = (' · ' + ' · '.join(extras)) if extras else ''
+    return f'{close} · SMA10 {s10}{gap_txt}{extra_txt}'
 
 
 def render_candidate_batch(market, day, results, total, valid, *, filtered=0, max_units=3800, max_per_strategy=None):
@@ -142,11 +153,11 @@ def render_candidate_batch(market, day, results, total, valid, *, filtered=0, ma
 
     m_up = sorted(
         (r for r in results if r.stage == 'MONTHLY_SMA10_UP'),
-        key=lambda r: (-_ev_num(r, 'hist_pf', 0.0), r.symbol.code),
+        key=lambda r: (-_ev_num(r, 'avg_monthly_value', 0.0), r.symbol.code),
     )
     m_dn = sorted(
         (r for r in results if r.stage == 'MONTHLY_SMA10_DOWN'),
-        key=lambda r: (-_ev_num(r, 'hist_pf', 0.0), r.symbol.code),
+        key=lambda r: (-_ev_num(r, 'avg_monthly_value', 0.0), r.symbol.code),
     )
     rsi2_all = sorted(
         (r for r in results if r.stage == 'DAILY_RSI2_PULLBACK'),

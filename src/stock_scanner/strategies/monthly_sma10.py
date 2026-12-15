@@ -1,10 +1,13 @@
-"""Monthly SMA10 (±3% hysteresis band) trend-transition strategy with PF >= 5 quality gate.
+"""Monthly SMA10 (±3% hysteresis band) trend-transition strategy with structural DNA filter.
 
-Empirical 12-year KRX full-market study (2,437 stocks >= 2Y listed):
-  - Monthly SMA10 ±3% band eliminates ~40% of whipsaws vs raw SMA10.
-  - Stocks with historical PF >= 5.0 (n >= 3 trades) share clear liquidity/financial DNA:
-    KRX mcap >= 5,000억, monthly value >= 1,000억 (~50억/day), operating profit > 0,
-    3Y revenue growth > 0, PBR >= 1.0, foreign ownership >= 5.0%.
+Applies ONLY the forward-looking structural & fundamental characteristics of
+high-PF trend leaders discovered in the 2,437-stock KRX study (no per-stock
+historical PF overfitting gate):
+  - Listed >= 24 completed months
+  - Liquidity: 12M avg monthly value >= 1,000억 KRW (~50억/day) or >= $100M USD
+  - KRX fundamental DNA (lazy-fetched only after a monthly transition):
+    mcap >= 5,000억, operating profit margin > 0%, 3Y revenue growth > 0%,
+    PBR >= 1.0 (avoid value traps), foreign ownership >= 5.0%.
 
 Signals fire ONLY on a completed month-end transition:
   - MONTHLY_SMA10_UP:   prior state DOWN/FLAT -> latest completed close > SMA10 * (1 + band)
@@ -21,7 +24,7 @@ import urllib.request
 from stock_scanner.data.closed_hourly import is_us
 from stock_scanner.models import Evaluation
 
-POLICY = 'MONTHLY_SMA10_V1_PF5'
+POLICY = 'MONTHLY_SMA10_V2_DNA'
 STAGE_UP = 'MONTHLY_SMA10_UP'
 STAGE_DOWN = 'MONTHLY_SMA10_DOWN'
 STAGES = (STAGE_UP, STAGE_DOWN)
@@ -46,7 +49,7 @@ def _fetch_json(url: str, timeout: float) -> dict:
 
 
 def fetch_krx_financials(code: str, *, timeout: float = 6.0) -> dict[str, float] | None:
-    """Lazy Naver annual financials + integration metrics for KRX PF>=5 quality filter."""
+    """Lazy Naver annual financials + integration metrics for KRX quality DNA filter."""
     if not isinstance(code, str) or not re.fullmatch(r'\d{6}', code):
         return None
     try:
@@ -89,19 +92,17 @@ def fetch_krx_financials(code: str, *, timeout: float = 6.0) -> dict[str, float]
         return None
 
 
-def simulate_monthly_sma10(
-    closes: list[float], *, period: int = 10, band: float = 0.03, fee: float = 0.0023,
-) -> dict[str, object]:
-    """Deterministic SMA10 ±band state machine over completed monthly closes."""
-    n = len(closes)
+def monthly_sma10_state(
+    closes: list[float], *, period: int = 10, band: float = 0.03,
+) -> tuple[bool, bool, float]:
+    """Deterministic SMA10 ±band state machine over completed monthly closes.
+
+    Returns (prev_state, curr_state, latest_sma10).
+    """
     state = False
     prev_state = False
-    in_pos = False
-    entry = 0.0
-    closed_rets: list[float] = []
     latest_sma = 0.0
-
-    for i in range(period - 1, n):
+    for i in range(period - 1, len(closes)):
         m = math.fsum(closes[i - period + 1:i + 1]) / period
         latest_sma = m
         prev_state = state
@@ -109,32 +110,11 @@ def simulate_monthly_sma10(
             state = True
         elif state and closes[i] < m * (1.0 - band):
             state = False
-
-        if state and not in_pos:
-            in_pos = True
-            entry = closes[i]
-        elif not state and in_pos:
-            in_pos = False
-            closed_rets.append(closes[i] / entry - 1.0 - fee)
-
-    wins = [r for r in closed_rets if r > 0]
-    losses = [r for r in closed_rets if r <= 0]
-    gp = math.fsum(wins)
-    gl = -math.fsum(losses)
-    pf = (gp / gl) if gl > 0 else (99.9 if gp > 0 else 0.0)
-    wr = (len(wins) / len(closed_rets) * 100.0) if closed_rets else 0.0
-    return dict(
-        prev_state=prev_state,
-        state=state,
-        sma10=latest_sma,
-        trades=len(closed_rets),
-        pf=pf,
-        wr=wr,
-    )
+    return prev_state, state, latest_sma
 
 
 def check_krx_financials(fin: dict[str, float] | None, cfg: dict) -> tuple[bool, str]:
-    """Verify the PF >= 5 KRX fundamental DNA (fail closed if unavailable)."""
+    """Verify structural KRX quality DNA (fail closed if unavailable)."""
     if not isinstance(fin, dict) or not fin:
         return False, 'FINANCIALS_UNAVAILABLE'
     min_mcap = float(cfg.get('min_mcap_eok', 5000.0))
@@ -162,20 +142,18 @@ def evaluate(
     *,
     financial_fetcher=fetch_krx_financials,
 ) -> tuple[Evaluation | None, str]:
-    """Evaluate completed monthly bars for SMA10 ±band transition + PF>=5 quality gate."""
+    """Evaluate completed monthly bars for SMA10 ±band transition + structural DNA gate."""
     cfg = config or {}
-    raw_ints = (cfg.get('sma_period', 10), cfg.get('min_months', 24), cfg.get('min_trades', 3))
-    raw_floats = (cfg.get('band', 0.03), cfg.get('min_pf', 5.0))
-    if any(isinstance(v, bool) for v in raw_ints + raw_floats):
+    raw_ints = (cfg.get('sma_period', 10), cfg.get('min_months', 24))
+    raw_band = cfg.get('band', 0.03)
+    if any(isinstance(v, bool) for v in (*raw_ints, raw_band)):
         return None, 'INVALID_PARAMETERS'
-    period, min_months, min_trades = (int(v) for v in raw_ints)
-    band, min_pf = (float(v) for v in raw_floats)
+    period, min_months = (int(v) for v in raw_ints)
+    band = float(raw_band)
     alert_up = bool(cfg.get('alert_up', True))
     alert_down = bool(cfg.get('alert_down', True))
 
-    if (period < 2 or min_months < period + 2 or min_trades < 0
-            or not math.isfinite(band) or not 0.0 <= band <= 0.2
-            or not math.isfinite(min_pf) or min_pf < 0.0):
+    if period < 2 or min_months < period + 2 or not math.isfinite(band) or not 0.0 <= band <= 0.2:
         return None, 'INVALID_PARAMETERS'
     if len(completed_monthly) < min_months:
         return None, 'SHORT_MONTHLY_HISTORY'
@@ -184,12 +162,7 @@ def evaluate(
     if any(not math.isfinite(c) or c <= 0 for c in closes):
         return None, 'INVALID_MONTHLY_PRICES'
 
-    us = is_us(symbol)
-    fee = 0.0015 if us else 0.0023
-    sim = simulate_monthly_sma10(closes, period=period, band=band, fee=fee)
-
-    prev_state = bool(sim['prev_state'])
-    state = bool(sim['state'])
+    prev_state, state, sma10 = monthly_sma10_state(closes, period=period, band=band)
     if state and not prev_state:
         if not alert_up:
             return None, 'UP_DISABLED'
@@ -201,14 +174,7 @@ def evaluate(
     else:
         return None, 'NO_TRANSITION'
 
-    trades = int(sim['trades'])
-    pf = float(sim['pf'])
-    if trades < min_trades:
-        return None, 'TOO_FEW_TRADES'
-    if pf < min_pf:
-        return None, 'PF_BELOW_MIN'
-
-    # Liquidity check over last 12 completed months
+    us = is_us(symbol)
     recent12 = completed_monthly[-12:]
     avg_val_12m = math.fsum(b.close * b.volume for b in recent12) / len(recent12)
     min_val = float(cfg.get('min_monthly_value_usd', 100_000_000.0) if us
@@ -224,7 +190,6 @@ def evaluate(
             return None, fin_reason
 
     latest = completed_monthly[-1]
-    sma10 = float(sim['sma10'])
     gap_pct = (latest.close / sma10 - 1.0) if sma10 > 0 else 0.0
     ev_dict = dict(
         policy=POLICY,
@@ -233,9 +198,6 @@ def evaluate(
         sma10=sma10,
         sma10_gap_pct=gap_pct,
         band=band,
-        hist_pf=pf,
-        hist_trades=trades,
-        hist_wr=float(sim['wr']),
         avg_monthly_value=avg_val_12m,
     )
     if fin_data:
