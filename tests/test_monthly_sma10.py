@@ -125,9 +125,11 @@ class MonthlySma10Tests(unittest.TestCase):
 
         pages = render_candidate_batch('KRX', '2026-12', [ev_up, ev_dn], 100, 100)
         self.assertEqual(len(pages), 1)
-        self.assertIn('양봉 +', pages[0])
-        self.assertIn('개월 바닥후', pages[0])
-        self.assertIn('시총 1.2조', pages[0])
+        self.assertIn('🟢 월마감 추천', pages[0])
+        self.assertIn('🔴 월마감 경고', pages[0])
+        self.assertIn('삼성전자 (005930)', pages[0])
+        self.assertNotIn('시총', pages[0])
+        self.assertNotIn('SMA10', pages[0])
         for text in (pages[0], render_telegram(ev_up), render_telegram(ev_dn)):
             self.assertIn('월마감', text)
             stripped = re.sub(r'</?(?:b|a(?:\s+href="[^"]*")?)>', '', text)
