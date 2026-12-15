@@ -25,6 +25,8 @@ from stock_scanner.research.replay import load_verified_csv
 from stock_scanner.scanner import (
     active_daily_policy,
     is_daily_profile_enabled,
+    is_monthly_sma10_enabled,
+    scan_monthly_sma10_symbol,
     scan_monthly_symbol,
     scan_symbol,
     scan_weekly_symbol,
@@ -104,9 +106,10 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
 
     telegram_config = settings.get("telegram", {})
     recovery_only = is_daily_profile_enabled(settings)
+    monthly_sma10_only = is_monthly_sma10_enabled(settings)
     recovery_cache = {}
     opening_config = settings.get('opening_alerts', {})
-    opening_alerts = recovery_only and bool(opening_config.get('enabled', False))
+    opening_alerts = (recovery_only or monthly_sma10_only) and bool(opening_config.get('enabled', False))
     max_data_attempts = max(1, int(opening_config.get('max_data_attempts', 3)))
     data_attempts = {}
     sender = None
@@ -133,7 +136,8 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
         now_kst = datetime.now(KST)
         today = now_kst.date()
         notification_day = now_kst.astimezone(ZoneInfo('America/New_York')).date() if is_us and opening_alerts else today
-        batch_identity = f'OPENING_BATCH_V1:{active_daily_policy(settings)}:{market_tag}:{notification_day.isoformat()}'
+        batch_period = f'{notification_day.year:04d}-{notification_day.month:02d}' if monthly_sma10_only else notification_day.isoformat()
+        batch_identity = f'OPENING_BATCH_V1:{active_daily_policy(settings)}:{market_tag}:{batch_period}'
         if opening_alerts and sender:
             pending = store.get_alert_batch(batch_identity)
             if pending is not None:
@@ -154,7 +158,9 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
         )
         for symbol in symbols:
             try:
-                if timeframe == "weekly":
+                if monthly_sma10_only:
+                    results = scan_monthly_sma10_symbol(symbol, provider, store, settings, now_kst)
+                elif timeframe == "weekly":
                     results = scan_weekly_symbol(symbol, provider, store, settings, today)
                 elif timeframe == "monthly":
                     results = scan_monthly_symbol(symbol, provider, store, settings, today)
@@ -178,6 +184,7 @@ def make_scan_once(root: Path, settings: dict, market: str = "krx", timeframe: s
                     if result.stage in {
                         "CANDIDATE", "DAILY_MEDIUM_SWING", "DAILY_WATCH", "DAILY_RECOVERY",
                         "DAILY_EMA30_RISE", "DAILY_RSI2_PULLBACK", "DAILY_TURTLE_BREAKOUT",
+                        "MONTHLY_SMA10_UP", "MONTHLY_SMA10_DOWN",
                         "DAILY_COMPRESSION_WATCH", "DAILY_SPRING",
                         "WEEKLY_WATCH", "WEEKLY_COMPRESSION",
                         "MONTHLY_WATCH", "MONTHLY_COMPRESSION",
@@ -336,15 +343,19 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
 
     target_timeframe = getattr(args, "timeframe", "daily").lower()
     recovery_only = is_daily_profile_enabled(settings)
-    if recovery_only and target_timeframe != 'daily':
+    monthly_sma10_only = is_monthly_sma10_enabled(settings)
+    if recovery_only and not monthly_sma10_only and target_timeframe != 'daily':
         print('회복/200반등 프로필: --timeframe daily만 사용합니다. 기존 알림은 비활성입니다.', file=sys.stderr)
         return 2
-    timeframes = ["daily", "weekly"] if target_timeframe == "all" else [target_timeframe]
-    if "us" in markets and any(tf in ("monthly", "morning") for tf in timeframes):
-        if target_market == "us":
-            print("Morning/Monthly scans currently support KRX only", file=sys.stderr)
-            return 2
-        markets = [m for m in markets if m != "us"]
+    if monthly_sma10_only:
+        timeframes = ["monthly"]
+    else:
+        timeframes = ["daily", "weekly"] if target_timeframe == "all" else [target_timeframe]
+        if "us" in markets and any(tf in ("monthly", "morning") for tf in timeframes):
+            if target_market == "us":
+                print("Morning/Monthly scans currently support KRX only", file=sys.stderr)
+                return 2
+            markets = [m for m in markets if m != "us"]
 
     if args.once:
         all_success = True
@@ -369,8 +380,30 @@ def command_run(args: argparse.Namespace, root: Path, settings: dict) -> int:
 
     jobs: list[DailyJob] = []
     resources = []
-    vdu_only = bool(settings.get("scanner", {}).get("vdu_only", False)) and not recovery_only
+    vdu_only = bool(settings.get("scanner", {}).get("vdu_only", False)) and not recovery_only and not monthly_sma10_only
     try:
+        if monthly_sma10_only:
+            for market in markets:
+                scan_once, store, tracker = make_scan_once(root, settings, market=market, timeframe="monthly")
+                resources.append((store, tracker))
+                jobs.append(DailyJob(
+                    name=f"{market.upper()}_MONTHLY_SMA10",
+                    scan_once=scan_once,
+                    hour=9,
+                    minute=30 if market == "us" else 0,
+                    weekdays=frozenset({0, 1, 2, 3, 4}),
+                    cadence="monthly",
+                    timezone_name="America/New_York" if market == "us" else "Asia/Seoul",
+                    end_time=(16, 0) if market == "us" else (15, 30),
+                ))
+            registered = ", ".join(
+                f"{job.name}@{job.hour:02d}:{job.minute:02d} {job.timezone_name} (monthly)"
+                for job in jobs
+            )
+            print(f"[Scheduler] registered jobs={registered}", flush=True)
+            run_daily_jobs(jobs, poll_seconds=int(settings.get("scanner", {}).get("poll_seconds", 60)))
+            return 0
+
         if not recovery_only and "krx" in markets and bool(settings.get("morning_briefing", {}).get("enabled", True)):
             mb_cfg = settings.get("morning_briefing", {})
             briefing_once, store_mb = make_morning_briefing_once(root, settings)

@@ -274,7 +274,7 @@ max_base_range_pct = 0.28
 minimum_signal_value_ratio = 1.50
 
 [daily_recovery]
-enabled = true
+enabled = false
 liquidity_enabled = false
 near_sma200_fraction = 0.003
 # US tick is not supplied by the reader: strict engulfing by default.
@@ -291,7 +291,7 @@ under_bars = 8
 max_gap = 0.05
 
 [major_daily]
-enabled = true
+enabled = false
 max_per_strategy = 3
 rsi2_enabled = true
 rsi2_period = 2
@@ -302,6 +302,24 @@ turtle_enabled = true
 turtle_entry_bars = 20
 turtle_exit_bars = 10
 sma200_period = 200
+
+[monthly_sma10]
+enabled = true
+sma_period = 10
+band = 0.03
+min_months = 24
+min_pf = 5.0
+min_trades = 3
+alert_up = true
+alert_down = true
+min_monthly_value_krw = 100000000000
+min_monthly_value_usd = 100000000
+financial_filter_krx = true
+min_mcap_eok = 5000.0
+min_opm_pct = 0.0
+min_rev_growth_pct = 0.0
+min_pbr = 1.0
+min_foreign_pct = 5.0
 
 [opening_alerts]
 enabled = true

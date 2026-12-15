@@ -25,6 +25,9 @@ class USDailyProvider:
     def weekly_bars(self, symbol: Symbol, count: int = 260) -> list[Bar]:
         return self.fallback.weekly_bars(symbol, count)
 
+    def monthly_bars(self, symbol: Symbol, count: int = 150) -> list[Bar]:
+        return self.fallback.monthly_bars(symbol, count)
+
     def intraday_minutes(self, symbol: Symbol, session_date: date) -> list[Bar]:
         raise DataUnavailable("US scanner is daily-only")
 

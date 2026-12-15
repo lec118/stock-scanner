@@ -107,6 +107,23 @@ def _turtle_line_label(result: Evaluation, *, us: bool) -> str:
             f'청산 10일저점 {_fmt_price(e.get("exit_low"), us=us)}')
 
 
+def _monthly_sma10_line_label(result: Evaluation, *, us: bool) -> str:
+    e = getattr(result, 'evidence', None)
+    if not isinstance(e, dict):
+        return '월봉 SMA10 전환'
+    close = _fmt_price(e.get('monthly_close'), us=us)
+    s10 = _fmt_price(e.get('sma10'), us=us)
+    gap = _finite_number(e.get('sma10_gap_pct'))
+    gap_txt = f' ({gap:+.1%})' if gap is not None else ''
+    pf = _finite_number(e.get('hist_pf'))
+    tr = e.get('hist_trades')
+    wr = _finite_number(e.get('hist_wr'))
+    pf_txt = f' · PF {pf:.1f}' if pf is not None else ''
+    if isinstance(tr, int) and not isinstance(tr, bool) and wr is not None:
+        pf_txt += f' ({tr}전 {wr:.0f}%)'
+    return f'{close} · SMA10 {s10}{gap_txt}{pf_txt}'
+
+
 def render_candidate_batch(market, day, results, total, valid, *, filtered=0, max_units=3800, max_per_strategy=None):
     """Compact, linked candidate list; split only at whole lines if necessary."""
     market_label = '🇺🇸 미국' if market == 'US' else '🇰🇷 국내'
@@ -123,6 +140,14 @@ def render_candidate_batch(market, day, results, total, valid, *, filtered=0, ma
         val = _finite_number(e.get(key)) if isinstance(e, dict) else None
         return val if val is not None else default
 
+    m_up = sorted(
+        (r for r in results if r.stage == 'MONTHLY_SMA10_UP'),
+        key=lambda r: (-_ev_num(r, 'hist_pf', 0.0), r.symbol.code),
+    )
+    m_dn = sorted(
+        (r for r in results if r.stage == 'MONTHLY_SMA10_DOWN'),
+        key=lambda r: (-_ev_num(r, 'hist_pf', 0.0), r.symbol.code),
+    )
     rsi2_all = sorted(
         (r for r in results if r.stage == 'DAILY_RSI2_PULLBACK'),
         key=lambda r: (_ev_num(r, 'rsi2', 99.0), -_ev_num(r, 'avg20_value', 0.0), r.symbol.code),
@@ -142,6 +167,10 @@ def render_candidate_batch(market, day, results, total, valid, *, filtered=0, ma
         key=lambda r: (-_ev_num(r, 'day_change', 0.0), r.symbol.code),
     )
     groups = [
+        ('🟢 월봉 SMA10 상승 초입', [item_line(r, _monthly_sma10_line_label(r, us=us)) for r in m_up],
+         '※ 확정 월봉 종가 SMA10 +3% 돌파 · 매도 기준: SMA10 -3% 이탈'),
+        ('🔴 월봉 SMA10 하락 초입', [item_line(r, _monthly_sma10_line_label(r, us=us)) for r in m_dn],
+         '※ 확정 월봉 종가 SMA10 -3% 이탈 (대세 하락 전환 경고)'),
         (rsi2_title, [item_line(r, _rsi2_line_label(r, us=us)) for r in rsi2_rows],
          '※ 매도: 일봉 종가 SMA5 위 회복 (또는 최대 10거래일)'),
         (turtle_title, [item_line(r, _turtle_line_label(r, us=us)) for r in turtle_rows],
@@ -262,7 +291,27 @@ def render_major_daily(result: Evaluation) -> str:
     ])
 
 
+def render_monthly_sma10(result: Evaluation) -> str:
+    symbol = result.symbol
+    us = symbol.market.upper() in ('NASDAQ', 'NYSE', 'AMEX')
+    is_up = result.stage == 'MONTHLY_SMA10_UP'
+    title = '🟢 월봉 SMA10 상승 초입' if is_up else '🔴 월봉 SMA10 하락 초입'
+    basis = result.evidence.get('basis_month', f'{result.signal_time:%Y-%m}')
+    note = ('• 매도 기준: 확정 월봉 종가 SMA10 -3% 이탈 시'
+            if is_up else '• 대세 하락 전환 경고 (확정 월봉 SMA10 -3% 이탈)')
+    return '\n'.join([
+        f'<b>{title}</b>',
+        f'<a href="{html.escape(stock_url(symbol), quote=True)}">{html.escape(symbol.name)} ({html.escape(symbol.code)})</a>',
+        f'• {"미국" if us else "국내"} · {basis} 확정 월봉',
+        f'• {_monthly_sma10_line_label(result, us=us)}',
+        note,
+        '※ 차트 확인용 · 자동매매·손익 보장 없음',
+    ])
+
+
 def render_telegram(result: Evaluation) -> str:
+    if result.stage in {'MONTHLY_SMA10_UP', 'MONTHLY_SMA10_DOWN'}:
+        return render_monthly_sma10(result)
     if result.stage in {'DAILY_RSI2_PULLBACK', 'DAILY_TURTLE_BREAKOUT'}:
         return render_major_daily(result)
     if result.stage == 'DAILY_EMA30_RISE':

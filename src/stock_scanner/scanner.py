@@ -21,8 +21,12 @@ from stock_scanner.strategies import (
     weekly_watch,
 )
 from stock_scanner.universe import get_stock_sector
-from stock_scanner.strategies import daily_recovery, ema30_rise_watch, major_daily
-from stock_scanner.data.closed_hourly import expected_session, is_us
+from stock_scanner.strategies import daily_recovery, ema30_rise_watch, major_daily, monthly_sma10
+from stock_scanner.data.closed_hourly import expected_session, is_us, market_zone
+
+
+def is_monthly_sma10_enabled(settings: dict[str, Any]) -> bool:
+    return bool(settings.get('monthly_sma10', {}).get('enabled', False))
 
 
 def is_daily_profile_enabled(settings: dict[str, Any]) -> bool:
@@ -33,7 +37,34 @@ def is_daily_profile_enabled(settings: dict[str, Any]) -> bool:
 
 
 def active_daily_policy(settings: dict[str, Any]) -> str:
+    if is_monthly_sma10_enabled(settings):
+        return monthly_sma10.POLICY
     return major_daily.POLICY if settings.get('major_daily', {}).get('enabled', False) else daily_recovery.POLICY
+
+
+def scan_monthly_sma10_symbol(symbol, provider, store, settings, now):
+    """Completed-month SMA10 ±band transition scanner with PF >= 5 quality gate."""
+    cfg = settings.get('monthly_sma10', {})
+    local_now = now.astimezone(market_zone(symbol))
+    curr_ym = (local_now.year, local_now.month)
+    monthly = provider.monthly_bars(symbol, count=150)
+    completed = [
+        b for b in monthly
+        if b.is_complete and (b.timestamp.year, b.timestamp.month) < curr_ym
+    ]
+    if completed:
+        store.upsert_bars(completed)
+    event, reason = monthly_sma10.evaluate(symbol, completed, cfg)
+    if event is not None:
+        store.record_evaluation(event)
+    basis_month = f'{completed[-1].timestamp.year:04d}-{completed[-1].timestamp.month:02d}' if completed else 'NONE'
+    print(json.dumps({
+        'symbol': symbol.code,
+        'policy': monthly_sma10.POLICY,
+        'basis_month': basis_month,
+        'reason': reason,
+    }, ensure_ascii=False))
+    return [event] if event is not None else []
 
 
 def scan_recovery_symbol(symbol, provider, store, settings, now):

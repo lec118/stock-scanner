@@ -212,6 +212,76 @@ class YahooProvider:
         valid = validate_bars(rows)
         return valid[-count:] if len(valid) > count else valid
 
+    def monthly_bars(self, symbol: Symbol, count: int = 150) -> list[Bar]:
+        ticker = symbol.code
+        if ticker.endswith((".O", ".N", ".A")):
+            ticker = ticker.rsplit(".", 1)[0]
+        ticker = ticker.replace(".", "-")
+        url = self.CHART_URL.format(ticker=ticker)
+        query_range = "15y" if count > 120 else ("10y" if count > 60 else "5y")
+        payload = self._get(url, {"range": query_range, "interval": "1mo"})
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise DataUnavailable(f"Yahoo response not valid JSON for {symbol.code}: {exc}") from exc
+
+        chart_result = data.get("chart", {}).get("result")
+        if not chart_result:
+            error = data.get("chart", {}).get("error")
+            raise DataUnavailable(f"Yahoo chart error for {symbol.code}: {error}")
+
+        result_item = chart_result[0]
+        timestamps = result_item.get("timestamp", [])
+        quote = result_item.get("indicators", {}).get("quote", [{}])[0]
+        opens = quote.get("open", [])
+        highs = quote.get("high", [])
+        lows = quote.get("low", [])
+        closes = quote.get("close", [])
+        volumes = quote.get("volume", [])
+
+        rows: list[Bar] = []
+        now_et = self._now_fn().astimezone(ET_ZONE)
+        now_ym = (now_et.year, now_et.month)
+        seen_ym: set[tuple[int, int]] = set()
+        for i, ts in enumerate(timestamps):
+            o = opens[i] if i < len(opens) else None
+            h = highs[i] if i < len(highs) else None
+            l = lows[i] if i < len(lows) else None
+            c = closes[i] if i < len(closes) else None
+            v = volumes[i] if i < len(volumes) else None
+            if None in (o, h, l, c, v) or min(o, h, l, c) <= 0:
+                continue
+            dt = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(ET_ZONE)
+            ym = (dt.year, dt.month)
+            if ym in seen_ym:
+                continue
+            seen_ym.add(ym)
+            bar_timestamp = datetime(dt.year, dt.month, 1, tzinfo=ET_ZONE)
+            traded_val = float(c) * float(v)
+            rows.append(
+                Bar(
+                    symbol=symbol.code,
+                    timeframe="1M",
+                    timestamp=bar_timestamp,
+                    open=float(o),
+                    high=float(h),
+                    low=float(l),
+                    close=float(c),
+                    volume=float(v),
+                    traded_value=traded_val,
+                    estimated_traded_value=traded_val,
+                    value_quality="close_x_volume",
+                    is_complete=ym < now_ym,
+                    source="yahoo:v8-chart:month",
+                )
+            )
+
+        if not rows:
+            raise DataUnavailable(f"No valid monthly bars parsed from Yahoo for {symbol.code}")
+
+        valid = validate_bars(rows)
+        return valid[-count:] if len(valid) > count else valid
+
     def intraday_minutes(self, symbol: Symbol, session_date: date) -> list[Bar]:
         # Not needed for daily-only US scanner profile
         raise DataUnavailable("Intraday minutes not implemented for YahooProvider (daily-only profile)")
